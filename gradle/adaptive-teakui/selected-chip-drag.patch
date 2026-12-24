@@ -1,0 +1,38 @@
+--- a/components/src/main/kotlin/com/aritxonly/teakui/navigation/TeakChipImpact.kt
++++ b/components/src/main/kotlin/com/aritxonly/teakui/navigation/TeakChipImpact.kt
+@@ -92,7 +92,5 @@
+         val selected = stops[index]
+         val neighbor = stops.getOrNull(index + if (direction > 0f) 1 else -1)
+-        val inSelected = pointerX in selected.left..selected.right
+-        val inNeighbor = neighbor != null && pointerX in neighbor.left..neighbor.right
+-        if (!inSelected && !inNeighbor) return false
++        if (pointerX !in selected.left..selected.right) return false
+         dragging = true
+         stretchedEdge = null
+--- a/components/src/main/kotlin/com/aritxonly/teakui/navigation/TeakChipDragGesture.kt
++++ b/components/src/main/kotlin/com/aritxonly/teakui/navigation/TeakChipDragGesture.kt
+@@ -48,5 +48,5 @@
+                     if (abs(delta.y) > slop && abs(delta.y) > abs(delta.x)) break
+                     if (abs(delta.x) <= slop) continue
+-                    // 未抓住当前或相邻胶囊时，把手势留给横向滚动容器。
++                    // 未抓住当前胶囊时，把手势留给横向滚动容器。
+                     if (!motion.tryStartDrag(down.position.x, delta.x)) break
+                     captured = true
+--- a/components/src/test/kotlin/com/aritxonly/teakui/navigation/TeakElasticChipMotionTest.kt
++++ b/components/src/test/kotlin/com/aritxonly/teakui/navigation/TeakElasticChipMotionTest.kt
+@@ -14,3 +14,15 @@
+ class TeakElasticChipMotionTest {
++    @Test fun onlySelectedChipCanStartIndicatorDrag() = runBlocking {
++        val motion = TeakElasticChipMotion(this)
++        val stops = (0..2).map { TeakChipStop(it, it * 120f, 100f) }
++        motion.sync(stops, 1, dpPx = 1f, enabled = false)
++        assertTrue(!motion.tryStartDrag(50f, -1f))
++        assertTrue(!motion.tryStartDrag(290f, 1f))
++        assertTrue(!motion.tryStartDrag(110f, 1f))
++        assertTrue(!motion.dragging)
++        assertTrue(motion.tryStartDrag(150f, 1f))
++        motion.cancelDrag()
++    }
++
+     @Test fun dragCanCrossEveryStop() = runBlocking {
+         val motion = TeakElasticChipMotion(this)

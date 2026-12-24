@@ -1,0 +1,103 @@
+--- a/components/src/main/kotlin/com/aritxonly/teakui/theme/TeakContentTheme.kt
++++ b/components/src/main/kotlin/com/aritxonly/teakui/theme/TeakContentTheme.kt
+@@ -130,7 +130,11 @@
+                 remember(base) { OriginTextStyles.applyTo(base) }
+             } else base
+             MaterialTheme(colorScheme = materialColors, typography = typography) {
+-                CompositionLocalProvider(LocalTeakMaterialSpec provides materialSpec) {
++                CompositionLocalProvider(
++                    LocalTeakMaterialSpec provides materialSpec,
++                    com.aritxonly.teakui.material.LocalGlassRegistry provides
++                        com.aritxonly.teakui.material.rememberGlassRegistry(),
++                ) {
+                     com.aritxonly.teakui.modal.TeakModalHost { content() }
+                 }
+             }
+--- a/components/src/main/kotlin/com/aritxonly/teakui/material/GlassMaterialModifier.kt
++++ b/components/src/main/kotlin/com/aritxonly/teakui/material/GlassMaterialModifier.kt
+@@ -89,9 +89,12 @@
+     val canDrawOpticalStack = canDrawBackdrop &&
+         recipe.refraction.enabled &&
+         isRuntimeShaderSupported()
++    val sample = if (canDrawOpticalStack) {
++        rememberGlassSample(requireNotNull(backdrop))
++    } else null
+     val material = when {
+-        canDrawOpticalStack -> Modifier.glassOpticalBackdrop(
+-            backdrop = requireNotNull(backdrop),
++        canDrawOpticalStack -> (sample?.position ?: Modifier).glassOpticalBackdrop(
++            backdrop = sample?.reader() ?: requireNotNull(backdrop),
+             shape = shape,
+             material = resolvedMaterial,
+             tintComposite = tintComposite,
+--- a/components/src/main/kotlin/com/aritxonly/teakui/chrome/TeakProgressiveBarBlur.kt
++++ b/components/src/main/kotlin/com/aritxonly/teakui/chrome/TeakProgressiveBarBlur.kt
+@@ -1,5 +1,6 @@
+ package com.aritxonly.teakui.chrome
+ 
++import androidx.compose.runtime.Composable
+ import androidx.compose.runtime.State
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.draw.drawWithCache
+@@ -9,10 +10,18 @@
+ import androidx.compose.ui.graphics.CompositingStrategy
+ import androidx.compose.ui.graphics.RectangleShape
+ import androidx.compose.ui.graphics.graphicsLayer
++import com.aritxonly.teakui.material.reader
++import com.aritxonly.teakui.material.rememberGlassSample
+ import top.yukonga.miuix.kmp.blur.Backdrop
+ import top.yukonga.miuix.kmp.blur.progressiveTextureBlur
+ 
+ private const val ProgressiveTopBarEdgeFadeStart = 0.88f
++
++@Composable
++fun Modifier.sharedProgressiveTopBarBackdrop(backdrop: Backdrop): Modifier {
++    val sample = rememberGlassSample(backdrop, TeakChromeDefaults.BarBlurRadius)
++    return then(sample?.position ?: Modifier).progressiveTopBarBackdrop(sample?.reader() ?: backdrop)
++}
+ 
+ fun Modifier.progressiveTopBarBackdrop(backdrop: Backdrop): Modifier = progressiveTextureBlur(
+     backdrop = backdrop,
+--- a/components/src/main/kotlin/com/aritxonly/teakui/chrome/TeakPageScaffold.kt
++++ b/components/src/main/kotlin/com/aritxonly/teakui/chrome/TeakPageScaffold.kt
+@@ -9,6 +9,8 @@
+ import androidx.compose.foundation.layout.RowScope
+ import androidx.compose.material3.MaterialTheme
+ import androidx.compose.runtime.Composable
++import com.aritxonly.teakui.material.reader
++import com.aritxonly.teakui.material.rememberGlassSample
+ import androidx.compose.runtime.compositionLocalOf
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.draw.blur
+@@ -156,8 +158,9 @@
+     )
+     val layer = if (materialProgress == null) this else progressiveTopBarEdgeLayer(materialProgress)
+     return if (backdrop != null && material.textureBlurEnabled) {
+-        layer.progressiveTextureBlur(
+-            backdrop = backdrop,
++        val sample = rememberGlassSample(backdrop, blurRadius)
++        layer.then(sample?.position ?: Modifier).progressiveTextureBlur(
++            backdrop = sample?.reader() ?: backdrop,
+             shape = RectangleShape,
+             blurRadius = blurRadius,
+             gradient = TeakBarProgressiveBlur,
+--- a/theme-hyper/src/main/kotlin/com/aritxonly/teakui/hyper/HyperProgressiveTopBar.kt
++++ b/theme-hyper/src/main/kotlin/com/aritxonly/teakui/hyper/HyperProgressiveTopBar.kt
+@@ -17,7 +17,7 @@
+ import com.aritxonly.teakui.adapter.ProgressiveTopBarLayers
+ import com.aritxonly.teakui.adapter.ThemeImplementation
+ import com.aritxonly.teakui.chrome.TeakChromeDefaults
+-import com.aritxonly.teakui.chrome.progressiveTopBarBackdrop
++import com.aritxonly.teakui.chrome.sharedProgressiveTopBarBackdrop
+ import com.aritxonly.teakui.chrome.progressiveTopBarEdgeLayer
+ import com.aritxonly.teakui.material.GlassSurfaceRole
+ import com.aritxonly.teakui.material.LocalTeakBackdrop
+@@ -71,7 +71,7 @@
+                 Box(
+                     modifier = Modifier
+                         .matchParentSize()
+-                        .progressiveTopBarBackdrop(requireNotNull(backdrop)),
++                        .sharedProgressiveTopBarBackdrop(requireNotNull(backdrop)),
+                 )
+             }
+             Box(

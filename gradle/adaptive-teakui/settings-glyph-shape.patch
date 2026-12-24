@@ -1,0 +1,22 @@
+diff --git a/components/src/main/kotlin/com/aritxonly/teakui/settings/TeakSettingsCategoryGlyph.kt b/components/src/main/kotlin/com/aritxonly/teakui/settings/TeakSettingsCategoryGlyph.kt
+index 978a420..d7f40c0 100644
+--- a/components/src/main/kotlin/com/aritxonly/teakui/settings/TeakSettingsCategoryGlyph.kt
++++ b/components/src/main/kotlin/com/aritxonly/teakui/settings/TeakSettingsCategoryGlyph.kt
+@@ -4,7 +4,7 @@ import androidx.compose.foundation.background
+ import androidx.compose.foundation.layout.Box
+ import androidx.compose.foundation.layout.padding
+ import androidx.compose.foundation.layout.size
+-import androidx.compose.foundation.shape.RoundedCornerShape
++import com.aritxonly.teakui.chrome.TeakContinuousCornerShape
+ import androidx.compose.runtime.Composable
+ import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
+@@ -23,7 +23,7 @@ fun TeakSettingsCategoryGlyph(icon: ImageVector, tint: Color, modifier: Modifier
+         ThemeMode.Color -> Box(modifier.padding(end = 16.dp).size(32.dp), contentAlignment = Alignment.Center) {
+             AppGlyph(icon, tint, size = 24.dp)
+         }
+-        else -> Box(modifier.padding(end = 16.dp).size(32.dp).background(tint, RoundedCornerShape(9.dp)),
++        else -> Box(modifier.padding(end = 16.dp).size(32.dp).background(tint, TeakContinuousCornerShape(9.dp)),
+             contentAlignment = Alignment.Center) {
+             AppGlyph(icon, Color.White, size = 23.dp)
+         }

@@ -1,0 +1,7 @@
+Cover Flow transform
+
+Adapted from Ali0092/ComposeCarouselSlider, `CoverFlowEffect.kt` and `PagerMath.kt`.
+Source: https://github.com/Ali0092/ComposeCarouselSlider
+Copyright (c) the ComposeCarouselSlider contributors.
+Licensed under Apache License 2.0; the complete license text is in
+ComposeCarouselSlider-Apache-2.0.txt in this directory.

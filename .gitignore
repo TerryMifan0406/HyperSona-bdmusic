@@ -1,0 +1,57 @@
+# Build outputs
+build/
+app/build/
+TeakUI/build/
+.gradle/
+.kotlin/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+
+# Local SDK path / IDE
+local.properties
+.idea/
+*.iml
+.DS_Store
+
+# Logs / captures
+HANDOFF.md
+handoff*.md
+*.log
+*.hprof
+captures/
+_shots/
+_backups/
+_snapshots/
+_icons_src/
+_shadow_frames/
+_batch_stash/
+
+# Signing material (never commit)
+*.jks
+*.keystore
+*.p12
+keystore.properties
+signing.properties
+
+# Generated configs
+.gradle-cache/
+
+# Pinned local composite dependency
+.local/
+
+# Python tooling caches
+__pycache__/
+*.py[cod]
+
+# Release workflow generated notes
+/release-notes.md
+
+# 本地更新排期：只留本机，不进仓库
+/排期/
+
+# 本地设计稿/原型：只留本机，不进仓库
+/output/
+/prototypes/
