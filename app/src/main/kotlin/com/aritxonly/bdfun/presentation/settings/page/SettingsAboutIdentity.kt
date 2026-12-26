@@ -10,8 +10,6 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.clickable
-import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -51,9 +49,9 @@ import com.aritxonly.bdfun.feature.settings.presentation.LocalSettingsBindings
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
-/** 保留 Deadliner 252dp 身份区、96dp 图标和版本层级；产品信息由 bdFun 提供。 */
+/** 保留 Deadliner 252dp 身份区、96dp 图标和版本层级；仅展示产品信息，不再触发更新检查。 */
 @Composable
-internal fun SettingsAboutAppHeader(appName: String, onCheckUpdate: () -> Unit) {
+internal fun SettingsAboutAppHeader(appName: String) {
     // 关于页使用透明 PNG 品牌图，不转成 JPG，也不裁成圆角。
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -83,7 +81,6 @@ internal fun SettingsAboutAppHeader(appName: String, onCheckUpdate: () -> Unit) 
         label = "about-logo-offset",
     )
     Column(Modifier.fillMaxWidth().heightIn(min = 252.dp)
-        .clickable(role = Role.Button, onClickLabel = "检查更新", onClick = onCheckUpdate)
         .padding(top = 28.dp, bottom = 44.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Image(

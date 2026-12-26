@@ -54,7 +54,6 @@
             "pref_name": "design_style",
             "type": "dropdown",
             "title": "设计风格",
-            "cloud_managed": true,
             "default": 0,
             "options": [
               {

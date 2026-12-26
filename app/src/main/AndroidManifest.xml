@@ -95,9 +95,6 @@
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />
         <activity
-            android:name=".ChangelogActivity"
-            android:exported="false" />
-        <activity
             android:name=".HelpActivity"
             android:exported="false" />
         <activity
@@ -157,7 +154,6 @@
         <activity
             android:name=".CacheActivity"
             android:exported="false" />
-        <activity android:name=".UpdateActivity" android:exported="false" />
         <service
             android:name=".data.CacheService"
             android:exported="false"

@@ -5,7 +5,6 @@ import com.aritxonly.bdfun.navigateToLiveRoom
 import com.aritxonly.bdfun.navigateToHelp
 import com.aritxonly.bdfun.navigateToDonation
 import com.aritxonly.bdfun.navigateToCredits
-import com.aritxonly.bdfun.navigateToChangelog
 import com.aritxonly.bdfun.navigateToUserNotice
 import android.content.Intent
 import android.net.Uri
@@ -35,10 +34,8 @@ internal fun SettingsScreenRoute(activity: ComponentActivity) {
 
 private fun openSettingsDestination(context: ComponentActivity, destination: SettingsDestination) {
     when (destination) {
-        SettingsDestination.Update -> context.startActivity(Intent(context, UpdateActivity::class.java))
         SettingsDestination.Discussion -> openSettingsTelegramGroup(context)
         SettingsDestination.QqGroup -> openSettingsQqGroup(context)
-        SettingsDestination.Changelog -> navigateToChangelog(context)
         SettingsDestination.Help -> navigateToHelp(context)
         SettingsDestination.Onboarding -> navigateToOnboarding(context)
         SettingsDestination.Donation -> navigateToDonation(context)

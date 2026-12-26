@@ -5,7 +5,6 @@ import com.aritxonly.teakui.chrome.TeakPageSourceBox
 import com.aritxonly.teakui.chrome.teakPageCapture
 
 import android.content.res.Configuration
-import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.animation.*
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -63,12 +62,9 @@ internal fun SettingsBrowserPane(session: SettingsBrowserSession, values: Map<St
         val categories = pane == SettingsPane.Categories || pane == SettingsPane.Single && session.selected == null
         val detail = session.navigation.detail?.takeIf { pane != SettingsPane.Categories }?.let { SettingsDestination.valueOf(it) }
         val title = if (detail != null) settingsDetailTitle(detail) else if (categories) "设置" else session.selected?.name ?: "设置"
-        val dispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
         val back = {
             if (pane == SettingsPane.Categories) {
                 if (searching) session.browser.closeSearch() else runtime.navigation.onBack()
-            } else if (detail == SettingsDestination.Update && dispatcher != null) {
-                dispatcher.onBackPressed()
             } else if (!session.browser.back()) runtime.navigation.onBack()
         }
         CompositionLocalProvider(LocalWindowInfo provides window, LocalConfiguration provides configuration,

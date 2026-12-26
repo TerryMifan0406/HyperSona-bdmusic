@@ -17,13 +17,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
-internal val settingsEmbeddedDestinations = setOf(SettingsDestination.Update, SettingsDestination.Help, SettingsDestination.Changelog,
+internal val settingsEmbeddedDestinations = setOf(SettingsDestination.Help,
     SettingsDestination.Credits, SettingsDestination.UserNotice, SettingsDestination.Donation, SettingsDestination.Lyrics, SettingsDestination.Quality)
 
 internal fun settingsDetailTitle(destination: SettingsDestination): String = when (destination) {
-    SettingsDestination.Update -> "检查更新"
     SettingsDestination.Help -> "帮助中心"
-    SettingsDestination.Changelog -> "更新日志"
     SettingsDestination.Credits -> "引用"
     SettingsDestination.UserNotice -> "用户须知"
     SettingsDestination.Donation -> "捐赠"
@@ -35,9 +33,7 @@ internal fun settingsDetailTitle(destination: SettingsDestination): String = whe
 @Composable
 internal fun SettingsDetailContent(destination: SettingsDestination, onBack: () -> Unit) {
     when (destination) {
-        SettingsDestination.Update -> com.aritxonly.bdfun.UpdateScreenRoute()
         SettingsDestination.Help -> HelpScreen()
-        SettingsDestination.Changelog -> ChangelogScreen(onBack)
         SettingsDestination.Credits -> CreditsScreen()
         SettingsDestination.UserNotice -> UserNoticeScreen()
         SettingsDestination.Donation -> DonationScreen()

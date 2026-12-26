@@ -189,7 +189,7 @@ internal fun settingsListPadding(): PaddingValues {
 internal fun SettingsIndexedGroup(group: SettingsGroup, session: SettingsBrowserSession, values: Map<String, SettingValue>,
     runtime: SettingsPageRuntime, controller: IndexedSettingsStateHolder, containerAlpha: Float = 1f, topSpacing: Dp = Dp.Unspecified) {
     if (group.settings.all { it.type == "app_identity" }) {
-        group.settings.forEach { SettingsAboutAppHeader(it.title) { runtime.navigation.onAbout(SettingsDestination.Update) } }
+        group.settings.forEach { SettingsAboutAppHeader(it.title) }
         return
     }
     TeakSettingsGroupCard(group.title, containerAlpha = containerAlpha, topSpacing = topSpacing) {
