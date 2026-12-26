@@ -1,5 +1,6 @@
 package com.aritxonly.bdfun.ui
 
+import android.content.Intent
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -31,10 +32,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.aritxonly.bdfun.MusicPlayerActivity
 import com.aritxonly.bdfun.account.HyperSonaTrack
+import com.aritxonly.bdfun.account.MusicPlayback
+import com.aritxonly.bdfun.account.MusicQueueItem
 import com.aritxonly.bdfun.feature.search.application.MusicSearchStateHolder
 import com.aritxonly.bdfun.feature.search.application.MusicSearchUiState
 import com.aritxonly.bdfun.feature.settings.presentation.SettingsBindings
@@ -78,6 +83,15 @@ internal fun MusicSearchOverlayContent(
 @Composable
 private fun MusicSearchResults(keyword: String, content: MusicSearchUiState) {
     val colors = MiuixTheme.colorScheme
+    val context = LocalContext.current
+    val playTrack: (Int) -> Unit = { index ->
+        val results = content.results
+        if (index in results.indices) {
+            val queue = results.map { item -> MusicQueueItem(content.provider, item, url = "") }
+            MusicPlayback.playQueue(context, queue, index)
+            context.startActivity(Intent(context, MusicPlayerActivity::class.java))
+        }
+    }
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         Spacer(Modifier.height(HomeTopBarHeight + 8.dp))
         Row(
@@ -102,18 +116,28 @@ private fun MusicSearchResults(keyword: String, content: MusicSearchUiState) {
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 14.dp, end = 14.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) { itemsIndexed(content.results, key = { index, track -> "$index:${track.id}" }) { _, track -> MusicTrackRow(track) } }
+            ) {
+                itemsIndexed(
+                    content.results,
+                    key = { index, track -> "$index:${track.id}" },
+                ) { index, track ->
+                    MusicTrackRow(
+                        track = track,
+                        onClick = { playTrack(index) },
+                    )
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun MusicTrackRow(track: HyperSonaTrack) {
+private fun MusicTrackRow(track: HyperSonaTrack, onClick: () -> Unit) {
     val colors = MiuixTheme.colorScheme
     Row(
         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
             .background(colors.surfaceContainer)
-            .clickable { },
+            .clickable(onClick = onClick),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (!track.coverUrl.isNullOrBlank()) {

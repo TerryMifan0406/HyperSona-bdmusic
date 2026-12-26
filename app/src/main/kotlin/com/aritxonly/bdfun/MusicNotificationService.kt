@@ -16,10 +16,12 @@ import android.support.v4.media.session.PlaybackStateCompat
 import androidx.core.app.NotificationCompat
 import androidx.media.app.NotificationCompat.MediaStyle
 import com.aritxonly.bdfun.account.MusicPlayback
+import com.aritxonly.bdfun.account.MusicPlaybackState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
@@ -29,8 +31,9 @@ class MusicNotificationService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var session: MediaSessionCompat
     private var lastNotificationKey: String? = null
+    private var lastMetadataKey: String? = null
     private var artwork: Bitmap? = null
-    private var artworkTrackId: String? = null
+    private var artworkTrackKey: String? = null
     private var artworkJob: Job? = null
 
     override fun onCreate() {
@@ -42,8 +45,8 @@ class MusicNotificationService : Service() {
         }
         session = MediaSessionCompat(this, "bdFun-Music").apply {
             setCallback(object : MediaSessionCompat.Callback() {
-                override fun onPlay() = MusicPlayback.toggle()
-                override fun onPause() = MusicPlayback.toggle()
+                override fun onPlay() = MusicPlayback.play()
+                override fun onPause() = MusicPlayback.pause()
                 override fun onSkipToNext() = MusicPlayback.next()
                 override fun onSkipToPrevious() = MusicPlayback.previous()
                 override fun onSeekTo(pos: Long) = MusicPlayback.seek(pos)
@@ -52,12 +55,21 @@ class MusicNotificationService : Service() {
             isActive = true
         }
         startForeground(NOTIFICATION_ID, buildNotification("正在准备播放", "HyperSona", false))
+        // 播放器页面销毁后不再有 syncPosition 调用；由前台服务驱动进度，保证 MediaSession
+        // 的 position / speed 始终新鲜，外部歌词插件才能按时间轴滚动歌词。
+        scope.launch {
+            while (true) {
+                delay(500)
+                if (MusicPlayback.state.value.playing) MusicPlayback.syncPosition()
+            }
+        }
         scope.launch {
             MusicPlayback.state.collect { state ->
-                val track = state.current?.track
-                if (track == null) return@collect
-                if (track.id != artworkTrackId) {
-                    artworkTrackId = track.id
+                val item = state.current ?: return@collect
+                val track = item.track
+                val trackKey = "${item.provider.name}:${track.id}"
+                if (trackKey != artworkTrackKey) {
+                    artworkTrackKey = trackKey
                     artwork = null
                     artworkJob?.cancel()
                     artworkJob = scope.launch {
@@ -72,44 +84,28 @@ class MusicNotificationService : Service() {
                                 connection.getInputStream().use { stream -> BitmapFactory.decodeStream(stream) }
                             }.getOrNull()
                         }
-                        if (artworkTrackId == track.id && loaded != null) {
+                        if (artworkTrackKey == trackKey && loaded != null) {
                             artwork = loaded
-                            session.setMetadata(MediaMetadataCompat.Builder()
-                                .putString(MediaMetadataCompat.METADATA_KEY_TITLE, track.title)
-                                .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, track.artist)
-                                .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, track.album)
-                                .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, state.durationMs)
-                                .putString("lyricInfo", state.lyricInfo)
-                                .putString("android.media.metadata.LYRIC", state.lyricInfo)
-                                .putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, loaded)
-                                .build())
+                            // 封面往往比歌词晚返回；必须使用最新状态，不能用启动下载时捕获的旧 lyricInfo。
+                            val latest = MusicPlayback.state.value
+                            applyMetadata(latest, force = true)
                             getSystemService(NotificationManager::class.java).notify(
                                 NOTIFICATION_ID,
-                                buildNotification(track.title, track.artist, state.playing),
+                                buildNotification(track.title, track.artist, latest.playing),
                             )
                         }
                     }
                 }
-                val metadata = MediaMetadataCompat.Builder()
-                    .putString(MediaMetadataCompat.METADATA_KEY_TITLE, track.title)
-                    .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, track.artist)
-                    .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, track.album)
-                    .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, state.durationMs)
-                    .putString("lyricInfo", state.lyricInfo)
-                    .putString("android.media.metadata.LYRIC", state.lyricInfo)
-                    .apply { artwork?.let { putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, it) } }
-                    .build()
-                session.setMetadata(metadata)
-                session.setExtras(Bundle().apply { putString("lyricInfo", state.lyricInfo) })
+                applyMetadata(state)
                 session.setPlaybackState(PlaybackStateCompat.Builder()
                     .setActions(PlaybackStateCompat.ACTION_PLAY or PlaybackStateCompat.ACTION_PAUSE or
                         PlaybackStateCompat.ACTION_PLAY_PAUSE or PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
                         PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or PlaybackStateCompat.ACTION_SEEK_TO or
                         PlaybackStateCompat.ACTION_STOP)
                     .setState(if (state.playing) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED,
-                        state.positionMs, 1f)
+                        state.positionMs, if (state.playing) 1f else 0f)
                     .build())
-                val key = listOf(track.id, track.title, track.artist, state.playing.toString(), state.lyricInfo).joinToString("\u0000")
+                val key = listOf(trackKey, track.title, track.artist, state.playing.toString(), state.lyricInfo).joinToString("\u0000")
                 if (key != lastNotificationKey) {
                     lastNotificationKey = key
                     getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID,
@@ -117,6 +113,31 @@ class MusicNotificationService : Service() {
                 }
             }
         }
+    }
+
+    /** MediaMetadata 只在歌曲/歌词/封面变化时提交，避免进度刷新导致插件反复重读元数据。 */
+    private fun applyMetadata(state: MusicPlaybackState, force: Boolean = false) {
+        val item = state.current ?: return
+        val track = item.track
+        val mediaId = "${item.provider.name}:${track.id}"
+        val signature = listOf(
+            mediaId, track.title, track.artist, track.album, state.durationMs.toString(),
+            state.lyricInfo, if (artwork != null) "artwork" else "",
+        ).joinToString("\u0000")
+        if (!force && signature == lastMetadataKey) return
+        lastMetadataKey = signature
+        val metadata = MediaMetadataCompat.Builder()
+            .putString(MediaMetadataCompat.METADATA_KEY_MEDIA_ID, mediaId)
+            .putString(MediaMetadataCompat.METADATA_KEY_TITLE, track.title)
+            .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, track.artist)
+            .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, track.album)
+            .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, state.durationMs)
+            .putString("lyricInfo", state.lyricInfo)
+            .putString("android.media.metadata.LYRIC", state.lyricInfo)
+            .apply { artwork?.let { putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, it) } }
+            .build()
+        session.setMetadata(metadata)
+        session.setExtras(Bundle().apply { putString("lyricInfo", state.lyricInfo) })
     }
 
     private fun buildNotification(title: String, artist: String, playing: Boolean) =

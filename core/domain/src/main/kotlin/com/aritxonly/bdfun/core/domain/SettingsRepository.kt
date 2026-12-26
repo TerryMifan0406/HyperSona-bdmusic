@@ -101,6 +101,8 @@ interface PlaybackSettings {
     var decoderMode: Int
     var codecPreference: String
     var cdnService: String
+    /** 自动过滤并从播放列表队列中剔除 VIP/付费歌曲；不修改平台原歌单。 */
+    var filterVipTracks: Boolean
 }
 
 interface DanmakuSettings {

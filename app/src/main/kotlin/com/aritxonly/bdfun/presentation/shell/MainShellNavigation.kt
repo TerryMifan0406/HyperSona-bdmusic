@@ -4,6 +4,8 @@ import com.aritxonly.teakui.theme.TeakStyle
 
 import com.aritxonly.bdfun.navigateToVideo
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import com.aritxonly.teakui.LocalTeakThemeMode
 import com.aritxonly.teakui.ThemeMode
 import com.aritxonly.teakui.AdaptiveDockItem
@@ -24,6 +26,9 @@ internal fun androidx.compose.foundation.layout.BoxScope.MainShellNavigation(set
     val selected = tabPagerState.targetPage
     val searchChrome = shell.chrome.search
     val wideNavigation = shell.backdrops.wideNavigation
+    val musicPlayback by com.aritxonly.bdfun.account.MusicPlayback.state.collectAsState()
+    val miniPlayerVisible = tabPagerState.settledPage == 0 && !ui.showSearch && !shell.bottom.showBottomSearch &&
+        ui.homeSection in 0..2 && musicPlayback.current != null
     val haptics = rememberTeakHaptics()
     val selectBarItem: (AdaptiveDockItem, Boolean) -> Unit = select@{ item, fromTap ->
         val index = destinations.indexOfFirst { it.key == item.key }.coerceAtLeast(0)
@@ -66,6 +71,7 @@ internal fun androidx.compose.foundation.layout.BoxScope.MainShellNavigation(set
             }
         },
         onOpenVideo = { navigateToVideo(context, it) },
+        miniPlayerVisible = miniPlayerVisible,
     )
 
 }

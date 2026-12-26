@@ -2,6 +2,8 @@ package com.aritxonly.bdfun.account
 
 import android.content.Context
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import androidx.core.content.ContextCompat
 import com.musicfusion.playback.android.Media3PlaybackEngine
 import com.musicfusion.playback.api.MediaSourceType
@@ -24,7 +26,10 @@ data class MusicQueueItem(
     val provider: HyperSonaProvider,
     val track: HyperSonaTrack,
     val url: String,
-)
+    val localPath: String? = null,
+) {
+    val isLocal: Boolean get() = localPath != null
+}
 
 data class MusicPlaybackState(
     val queue: List<MusicQueueItem> = emptyList(),
@@ -46,6 +51,8 @@ data class MusicPlaybackState(
     val qualityOptionsFailed: Boolean = false,
     val qualityErrorText: String? = null,
     val qualityErrorTick: Long = 0,
+    /** 定时关闭剩余毫秒；0 表示未开启。 */
+    val sleepTimerRemainingMs: Long = 0L,
 ) {
     val current: MusicQueueItem? get() = queue.getOrNull(index)
 }
@@ -55,9 +62,13 @@ object MusicPlayback {
     private const val REPEAT_OFF = 0
     private const val REPEAT_ALL = 1
     private const val REPEAT_ONE = 2
+    private const val PLAYBACK_MODE_PREFS = "music_playback"
+    private const val KEY_SHUFFLE = "shuffle"
+    private const val KEY_REPEAT_MODE = "repeat_mode"
     @Volatile private var player: PlaybackEngine? = null
     private val lyricScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val playbackScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile private var playRequestId = 0L
     @Volatile private var lyricRequestId = 0L
     @Volatile private var lyricJob: Job? = null
@@ -67,6 +78,7 @@ object MusicPlayback {
     private val lyricCache = mutableMapOf<String, HyperSonaLyrics?>()
     @Volatile private var lyricInfoEnabled = true
     @Volatile private var lastLyricInfoPayload = ""
+    private var sleepTimerJob: Job? = null
     private val mutableState = MutableStateFlow(MusicPlaybackState())
     val state: StateFlow<MusicPlaybackState> = mutableState.asStateFlow()
 
@@ -79,14 +91,9 @@ object MusicPlayback {
 
             override fun onStateChanged(state: PlaybackState) {
                 if (state != PlaybackState.COMPLETED) return
-                val snapshot = mutableState.value
-                when {
-                    snapshot.repeatMode == REPEAT_ONE -> playIndex(snapshot.index)
-                    snapshot.shuffle && snapshot.queue.size > 1 -> playIndex(randomQueueIndex(snapshot))
-                    snapshot.index < snapshot.queue.lastIndex -> playIndex(snapshot.index + 1)
-                    snapshot.repeatMode == REPEAT_ALL && snapshot.queue.isNotEmpty() -> playIndex(0)
-                    else -> publish(isPlaying = false)
-                }
+                // Defer out of the engine callback so seeking/re-preparing the same ExoPlayer
+                // never re-enters Media3 while it is still dispatching STATE_ENDED.
+                mainHandler.post { handleCompletion() }
             }
         })
         player = created
@@ -100,19 +107,35 @@ object MusicPlayback {
 
     @Synchronized
     fun playQueue(context: Context, queue: List<MusicQueueItem>, startIndex: Int = 0) {
-        val playable = queue.filter { it.url.isNotBlank() }
-        if (playable.isEmpty()) return
-        val selected = startIndex.coerceIn(0, playable.lastIndex)
-        val engine = engine(context)
         appContext = context.applicationContext
+        val filterVip = appContext.getSharedPreferences("settings", Context.MODE_PRIVATE)
+            .getBoolean(com.aritxonly.bdfun.core.domain.VIP_TRACK_FILTER_PREF_KEY, false)
+        // Remote entries only carry metadata; playIndex resolves their signed URL on demand.
+        val playableEntries = queue.mapIndexedNotNull { originalIndex, item ->
+            val playable = (item.isLocal || item.url.isNotBlank() || item.track.id.isNotBlank()) &&
+                !(filterVip && !item.isLocal && item.track.isVip)
+            if (playable) originalIndex to item else null
+        }
+        if (playableEntries.isEmpty()) return
+        val playable = playableEntries.map { it.second }
+        val selected = playableEntries.indexOfFirst { it.first == startIndex }.takeIf { it >= 0 }
+            ?: playableEntries.indexOfFirst { it.first >= startIndex }.takeIf { it >= 0 }
+            ?: playable.lastIndex
+        val engine = engine(context)
         lyricInfoEnabled = context.getSharedPreferences("music_lyrics", Context.MODE_PRIVATE)
             .getBoolean("lyric_info_enabled", true)
+        val playbackMode = appContext.getSharedPreferences(PLAYBACK_MODE_PREFS, Context.MODE_PRIVATE)
+        val shuffle = playbackMode.getBoolean(KEY_SHUFFLE, mutableState.value.shuffle)
+        val repeatMode = playbackMode.getInt(KEY_REPEAT_MODE, mutableState.value.repeatMode).coerceIn(REPEAT_OFF, REPEAT_ONE)
         ContextCompat.startForegroundService(context.applicationContext,
             Intent(context.applicationContext, com.aritxonly.bdfun.MusicNotificationService::class.java))
         mutableState.value = MusicPlaybackState(
             queue = playable,
             index = selected,
+            shuffle = shuffle,
+            repeatMode = repeatMode,
             quality = MusicQualitySettings.defaultQuality(appContext, playable[selected].provider),
+            sleepTimerRemainingMs = mutableState.value.sleepTimerRemainingMs,
         )
         playIndex(selected)
     }
@@ -124,9 +147,51 @@ object MusicPlayback {
         publish(isPlaying = shouldPlay)
     }
 
+    /** MediaSession/系统媒体按钮的「播放」只负责开始或继续，不能被空闲状态误切回暂停。 */
+    fun play() {
+        val engine = player ?: return
+        if (engine.play() is com.musicfusion.playback.api.PlaybackResult.Success) {
+            publish(isPlaying = true)
+        }
+    }
+
     fun pause() {
         player?.pause()
         publish(isPlaying = false)
+    }
+
+    /** 设置倒计时自动暂停（分钟）；0 或负数表示取消。计时在播放器对象内运行，后台/锁屏同样生效。 */
+    fun setSleepTimer(minutes: Int) {
+        cancelSleepTimer()
+        if (minutes <= 0) return
+        val totalMs = minutes.coerceAtMost(24 * 60) * 60_000L
+        val endAt = android.os.SystemClock.elapsedRealtime() + totalMs
+        mutableState.value = mutableState.value.copy(sleepTimerRemainingMs = totalMs)
+        sleepTimerJob = playbackScope.launch {
+            while (true) {
+                val remaining = (endAt - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+                if (remaining <= 0L) {
+                    finishSleepTimer()
+                    return@launch
+                }
+                mutableState.value = mutableState.value.copy(sleepTimerRemainingMs = remaining)
+                kotlinx.coroutines.delay(1_000L)
+            }
+        }
+    }
+
+    fun cancelSleepTimer() {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        if (mutableState.value.sleepTimerRemainingMs != 0L) {
+            mutableState.value = mutableState.value.copy(sleepTimerRemainingMs = 0L)
+        }
+    }
+
+    private fun finishSleepTimer() {
+        sleepTimerJob = null
+        player?.pause()
+        mutableState.value = mutableState.value.copy(playing = false, sleepTimerRemainingMs = 0L)
     }
 
     fun next() {
@@ -149,6 +214,7 @@ object MusicPlayback {
             playRequestId += 1
             lyricRequestId += 1
             activeLyricKey = null
+            lastLyricInfoPayload = ""
             playRequestId
         }
         engine.pause()
@@ -159,6 +225,7 @@ object MusicPlayback {
             durationMs = requestedItem.track.durationMs ?: 0,
             lyrics = null,
             lyricsLoading = true,
+            lyricInfo = "",
             quality = requestedQuality,
             actualQuality = null,
             qualityCodec = "",
@@ -169,6 +236,25 @@ object MusicPlayback {
             qualityErrorText = null,
         )
         playbackScope.launch {
+            if (requestedItem.isLocal) {
+                val localPath = requestedItem.localPath
+                if (localPath.isNullOrBlank()) {
+                    mutableState.value = mutableState.value.copy(lyricsLoading = false)
+                    return@launch
+                }
+                engine.prepare(requestedItem.toPlaybackMedia())
+                engine.play()
+                publish(index = index, isPlaying = true, positionMs = 0)
+                mutableState.value = mutableState.value.copy(
+                    lyrics = null,
+                    lyricsLoading = false,
+                    lyricInfo = "",
+                    qualityOptions = emptyList(),
+                    qualityOptionsLoading = false,
+                    qualityOptionsFailed = false,
+                )
+                return@launch
+            }
             // HyperSona resolves remote media when a track is selected. Queue
             // entries only carry metadata; an earlier signed URL can expire
             // while another song is playing.
@@ -196,15 +282,67 @@ object MusicPlayback {
             loadLyrics(appContext, item)
         }
     }
-    fun toggleShuffle() {
-        publish(shuffle = !mutableState.value.shuffle)
+    private fun handleCompletion() {
+        val snapshot = mutableState.value
+        if (snapshot.queue.isEmpty() || snapshot.index !in snapshot.queue.indices) {
+            publish(isPlaying = false)
+            return
+        }
+        when {
+            snapshot.repeatMode == REPEAT_ONE -> {
+                val engine = player ?: return
+                if (com.aritxonly.bdfun.BuildConfig.DEBUG) {
+                    com.aritxonly.bdfun.data.LogCollector.record(
+                        "MUSIC_PLAY",
+                        "completion repeatOne index=${snapshot.index} provider=${snapshot.current?.provider?.name}",
+                    )
+                }
+                engine.seekTo(0)
+                engine.play()
+                publish(isPlaying = true, positionMs = 0)
+            }
+            snapshot.shuffle && snapshot.queue.size > 1 -> playIndex(randomQueueIndex(snapshot))
+            snapshot.index < snapshot.queue.lastIndex -> playIndex(snapshot.index + 1)
+            snapshot.repeatMode == REPEAT_ALL -> playIndex(0)
+            else -> publish(isPlaying = false)
+        }
     }
+
+    fun toggleShuffle() {
+        val snapshot = mutableState.value
+        if (snapshot.shuffle) {
+            publish(shuffle = false)
+            persistPlaybackMode(shuffle = false, repeatMode = snapshot.repeatMode)
+        } else {
+            // 随机播放与循环模式互斥：开启随机时关闭循环。
+            publish(shuffle = true, repeatMode = REPEAT_OFF)
+            persistPlaybackMode(shuffle = true, repeatMode = REPEAT_OFF)
+        }
+    }
+
     fun cycleRepeat() {
-        publish(repeatMode = when (mutableState.value.repeatMode) {
+        val snapshot = mutableState.value
+        if (snapshot.shuffle) {
+            // 从随机模式点循环键：退出随机并进入列表循环。
+            publish(shuffle = false, repeatMode = REPEAT_ALL)
+            persistPlaybackMode(shuffle = false, repeatMode = REPEAT_ALL)
+            return
+        }
+        val next = when (snapshot.repeatMode) {
             REPEAT_OFF -> REPEAT_ALL
             REPEAT_ALL -> REPEAT_ONE
             else -> REPEAT_OFF
-        })
+        }
+        publish(repeatMode = next)
+        persistPlaybackMode(shuffle = false, repeatMode = next)
+    }
+
+    private fun persistPlaybackMode(shuffle: Boolean, repeatMode: Int) {
+        if (!::appContext.isInitialized) return
+        appContext.getSharedPreferences(PLAYBACK_MODE_PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_SHUFFLE, shuffle)
+            .putInt(KEY_REPEAT_MODE, repeatMode)
+            .apply()
     }
     fun previous() {
         val snapshot = mutableState.value
@@ -223,6 +361,7 @@ object MusicPlayback {
     fun selectQuality(context: Context, quality: MusicQuality) {
         val snapshot = mutableState.value
         val item = snapshot.current ?: return
+        if (item.isLocal) return
         val provider = item.provider
         MusicQualitySettings.setDefaultQuality(context, provider, quality)
         if (snapshot.quality == quality && snapshot.actualQuality == quality) return
@@ -339,9 +478,14 @@ object MusicPlayback {
         val current = mutableState.value.current
         if (current?.let { it.provider == item.provider && it.track.id == item.track.id } != true) return
         val track = item.track
-        val payload = org.json.JSONObject().put("title", track.title).put("artist", track.artist)
-            .put("songId", track.id).put("lyric", lyrics?.text.orEmpty())
-            .put("translation", lyrics?.translation.orEmpty()).put("roma", lyrics?.romanization.orEmpty()).toString()
+        val payload = buildLyricInfoPayload(track, lyrics)
+        if (com.aritxonly.bdfun.BuildConfig.DEBUG) {
+            com.aritxonly.bdfun.data.LogCollector.record(
+                "MUSIC_LYRICS",
+                "lyric_info provider=${item.provider} chars=${payload.length} " +
+                    "hasRawLyric=${payload.contains("\"rawLyric\"")} hasLyric=${payload.contains("\"lyric\":\"[")}",
+            )
+        }
         lastLyricInfoPayload = payload
         mutableState.value = mutableState.value.copy(
             lyricInfo = payload.takeIf { lyricInfoEnabled }.orEmpty(),
@@ -350,16 +494,30 @@ object MusicPlayback {
         )
     }
 
-    private fun MusicQueueItem.toPlaybackMedia() = PlaybackMedia(
-        id = "${provider.name}:${track.id}",
-        title = track.title,
-        artist = track.artist,
-        album = track.album,
-        durationMs = track.durationMs,
-        mimeType = "audio/mpeg",
-        sourceType = MediaSourceType.REMOTE_URL,
-        remoteUrl = url,
-    )
+    private fun MusicQueueItem.toPlaybackMedia(): PlaybackMedia {
+        val local = localPath
+        if (local != null) {
+            return PlaybackMedia(
+                id = "local:${track.id}",
+                title = track.title.ifBlank { "未知歌曲" },
+                artist = track.artist,
+                album = track.album,
+                durationMs = track.durationMs,
+                sourceType = MediaSourceType.LOCAL_FILE,
+                localFilePath = local,
+            )
+        }
+        return PlaybackMedia(
+            id = "${provider.name}:${track.id}",
+            title = track.title,
+            artist = track.artist,
+            album = track.album,
+            durationMs = track.durationMs,
+            mimeType = "audio/mpeg",
+            sourceType = MediaSourceType.REMOTE_URL,
+            remoteUrl = url,
+        )
+    }
 
     fun setLyricInfoEnabled(context: Context, enabled: Boolean) {
         lyricInfoEnabled = enabled
@@ -370,6 +528,10 @@ object MusicPlayback {
     }
 
     private fun loadLyrics(context: Context, item: MusicQueueItem) {
+        if (item.isLocal) {
+            publishLyrics(item, null)
+            return
+        }
         val key = "${item.provider.name}:${item.track.id}"
         val request = synchronized(this) {
             val hasCachedResult = lyricCache.containsKey(key)

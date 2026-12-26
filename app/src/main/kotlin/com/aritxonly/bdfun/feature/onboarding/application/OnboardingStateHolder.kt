@@ -18,10 +18,10 @@ internal const val STEP_DONE = 3
 internal data class OnboardingBasicSettings(
     val darkMode: Int, val colorStyle: Int, val interfaceStyle: Int,
     val bottomBarRaise: Boolean, val scrollTopEnabled: Boolean, val blurEnabled: Boolean,
-    /** 退出视频后继续播放；默认关。 */
-    val continueAfterVideoExit: Boolean = false,
     /** 退出 APP 后继续播放（后台播放）；默认关。 */
     val continueAfterAppExit: Boolean = false,
+    /** 自动过滤并从播放列表剔除 VIP/付费歌曲；默认关。 */
+    val filterVipTracks: Boolean = false,
 )
 
 internal data class OnboardingUiState(
@@ -80,8 +80,8 @@ internal class OnboardingStateHolder(
     fun setBottomBarRaise(value: Boolean) = changeSetting { appearance.bottomBarRaise = value }
     fun setScrollTopEnabled(value: Boolean) = changeSetting { appearance.scrollTopEnabled = value }
     fun setBlurEnabled(value: Boolean) = changeSetting { appearance.blurEnabled = value }
-    fun setContinueAfterVideoExit(value: Boolean) = changeSetting { playback.continueAfterVideoExit = value }
     fun setContinueAfterAppExit(value: Boolean) = changeSetting { playback.backgroundPlay = value }
+    fun setFilterVipTracks(value: Boolean) = changeSetting { playback.filterVipTracks = value }
 
     private fun changeSetting(write: () -> Unit) {
         if (closed) return
@@ -92,6 +92,6 @@ internal class OnboardingStateHolder(
     private fun readSettings() = OnboardingBasicSettings(
         appearance.darkMode, appearance.colorStyle, appearance.interfaceStyle,
         appearance.bottomBarRaise, appearance.scrollTopEnabled, appearance.blurEnabled,
-        playback.continueAfterVideoExit, playback.backgroundPlay,
+        playback.backgroundPlay, playback.filterVipTracks,
     )
 }

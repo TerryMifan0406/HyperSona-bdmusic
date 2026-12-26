@@ -23,14 +23,19 @@ internal class AppearanceSettingsStateHolder(
     private val bottomBarRaiseState = stateCell("bottomBarRaiseState", prefs.getBoolean("bottom_bar_raise", false))
 
     private val darkModeState = stateCell("darkModeState", prefs.getInt("dark_mode", 0))
-    /** 色彩风格：0 = AC 粉（B 站粉），1 = Hyper 蓝（Miuix 默认蓝）。 */
+    /** 色彩风格：0 = AC 粉（B 站粉），1 = Hyper 蓝（Miuix 默认蓝，首次安装默认）。 */
 
-    private val colorStyleState = stateCell("colorStyleState", prefs.getInt("color_style", 0))
+    private val colorStyleState = stateCell("colorStyleState", prefs.getInt("color_style", 1))
 
     private val designStyleState = stateCell("designStyleState", prefs.getInt("design_style", 0).takeIf { it in 0..3 } ?: 0)
 
-    /** 界面风格：0 官方，1 经典，2 HyperOS 4（底部搜索）。 */
-    private val interfaceStyleState = stateCell("interfaceStyleState", prefs.getInt("interface_style", 2))
+    /** 界面风格：1 经典，2 HyperOS 4（默认）；旧版「哔哩哔哩」0 迁移到 HyperOS 4。 */
+    private val interfaceStyleState = stateCell("interfaceStyleState", run {
+        val stored = prefs.getInt("interface_style", 2)
+        val normalized = if (stored == 1 || stored == 2) stored else 2
+        if (normalized != stored) prefs.edit().putInt("interface_style", normalized).apply()
+        normalized
+    })
     /** 首页卡片样式：0 = 双排小卡，1 = 大卡（动态页视频卡同款）。 */
 
     private val homeChannelsState = stateCell("homeChannelsState",
@@ -262,7 +267,7 @@ internal class AppearanceSettingsStateHolder(
     override var interfaceStyle: Int
         get() = interfaceStyleState.value
         set(value) {
-            interfaceStyleState.value = value.coerceIn(0, 2)
+            interfaceStyleState.value = if (value == 1 || value == 2) value else 2
             prefs.edit().putInt("interface_style", interfaceStyleState.value).apply()
         }
 

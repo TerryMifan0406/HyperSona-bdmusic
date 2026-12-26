@@ -44,7 +44,7 @@ val keystoreProps = Properties().apply {
 
 val releaseStoreFile = providers.environmentVariable("ANDROID_KEYSTORE_PATH").orNull
 
-val releaseVersion = providers.gradleProperty("releaseVersion").orElse("1.0 beta 1").get()
+val releaseVersion = providers.gradleProperty("releaseVersion").orElse("1.0.0").get()
 val versionMatch = Regex("(?:preview-(0|[1-9][0-9]?)\\.(0|[1-9][0-9]?)|(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]?)\\.(0|[1-9][0-9]?))").matchEntire(releaseVersion)
 val betaVersionMatch = Regex("(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]?)\\s+beta\\s+(0|[1-9][0-9]?)").matchEntire(releaseVersion)
 check(versionMatch != null || betaVersionMatch != null) {
@@ -161,16 +161,6 @@ android {
 
 kotlin {
     jvmToolchain(21)
-}
-
-tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
-    if (name == "compileDebugKotlin" || name == "compileReleaseKotlin") {
-        val hyperSonaSource = System.getenv("HYPERSONA_SOURCE")?.let { file(it) }
-            ?: listOf(rootProject.file("hypersona"), rootProject.file("../../../../m1.3"))
-                .firstOrNull { it.resolve("settings.gradle.kts").isFile }
-            ?: rootProject.file("../../../../m1.3")
-        source(hyperSonaSource.resolve("shared/ui/src/commonMain/kotlin/com/musicfusion/ui/lyrics/Lyrics.kt"))
-    }
 }
 
 dependencies {

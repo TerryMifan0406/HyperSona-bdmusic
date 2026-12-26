@@ -3,7 +3,6 @@ package com.aritxonly.bdfun.feature.settings.application
 import com.aritxonly.bdfun.core.model.settings.BASE_CDN_ID
 import com.aritxonly.bdfun.core.domain.*
 import com.aritxonly.bdfun.core.model.settings.*
-
 private const val ADAPTIVE_BUFFERING_KEY = "adaptive_buffering_v2"
 
 internal class PlaybackSettingsStateHolder(
@@ -12,6 +11,7 @@ internal class PlaybackSettingsStateHolder(
     floats: FloatSettingsWriter,
     codec: SearchHistoryCodec,
 ) : SettingsGroupStateHolder(prefs, values, floats, codec), PlaybackSettings {
+    override var filterVipTracks: Boolean by VipTrackFilterDelegate(prefs, values)
     private val adaptiveBufferingState = stateCell("adaptiveBufferingState",
         prefs.getBoolean(ADAPTIVE_BUFFERING_KEY, com.aritxonly.bdfun.core.domain.buffering.DEFAULT_ADAPTIVE_BUFFERING))
     override var adaptiveBuffering: Boolean

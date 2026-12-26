@@ -44,7 +44,7 @@ private fun openSettingsDestination(context: ComponentActivity, destination: Set
         SettingsDestination.Donation -> navigateToDonation(context)
         SettingsDestination.Credits -> navigateToCredits(context)
         SettingsDestination.UserNotice -> navigateToUserNotice(context)
-        SettingsDestination.Project -> openSettingsWebLink(context, "https://github.com/QxTeak/bdFun")
+        SettingsDestination.Project -> openSettingsWebLink(context, "https://github.com/TerryMifan0406/HyperSona-bdmusic")
         SettingsDestination.Logs -> openLogs(context)
         SettingsDestination.LivePreview -> navigateToLiveRoom(context)
         SettingsDestination.Lyrics -> Unit

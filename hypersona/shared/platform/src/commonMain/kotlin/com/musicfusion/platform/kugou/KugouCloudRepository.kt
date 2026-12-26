@@ -89,8 +89,10 @@ class KugouCloudRepository(
     ): KugouCloudTrack? {
         val listId = playlist.listId?.takeIf { it.isNotBlank() && it != "0" } ?: return null
         val pageSize = 300
+        // Account for the record added/removed during this write: the mutated track can
+        // spill onto the next page when the previous count was an exact page multiple.
         val lastPage = if (playlist.count > 0) {
-            (playlist.count + pageSize - 1) / pageSize
+            (playlist.count + pageSize) / pageSize
         } else {
             1
         }

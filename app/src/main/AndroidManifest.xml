@@ -2,6 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <!-- targetSdk 37 起 SSDP 组播/局域网单播归入「本地网络」权限：
@@ -73,6 +74,8 @@
             android:exported="false" />
         <activity android:name=".MusicPlaylistActivity" android:exported="false" />
         <activity android:name=".MusicPlayerActivity" android:exported="false" />
+        <activity android:name=".LyricsSettingsActivity" android:exported="false" />
+        <activity android:name=".MusicArtistActivity" android:exported="false" />
         <activity
             android:name=".MessageActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode|smallestScreenSize|density"

@@ -74,8 +74,8 @@ internal fun rememberMainShellState(background: Color): MainShellState {
     // 动态页每个分类独立状态；顶栏和滚动跟踪跟随当前分类。
     val dynamicFeed = rememberDynamicTabState(ui).feed
     RegisterActiveScrollTop(tabPagerState, ui, homeFeed, dynamicFeed)
-    TrackMainShellPages(homeFeed, dynamicFeed, mineList, homeChrome, liveChrome,
-        bangumiChrome, cinemaChrome, popularChrome, dynamicChrome, mineChrome)
+    TrackMainShellPages(homeFeed, dynamicFeed, mineList, homeChrome,
+        bangumiChrome, cinemaChrome, dynamicChrome, mineChrome)
     // 参考 HyperIsland 的做法：整屏一块 backdrop，录制时先铺一层 surface 再画内容
     val backdrop = rememberLayerBackdrop { drawRect(background); drawContent() }
     // 搜索页自己一块：首页顶栏的渐变模糊和筛选菜单都采样它，复用同一套页面结构。
@@ -167,18 +167,15 @@ private fun TrackMainShellPages(
     dynamicFeed: com.aritxonly.bdfun.feature.feed.presentation.FeedState,
     mineList: androidx.compose.foundation.lazy.LazyListState,
     home: com.aritxonly.teakui.chrome.TeakPageScrollState,
-    live: com.aritxonly.teakui.chrome.TeakPageScrollState,
     bangumi: com.aritxonly.teakui.chrome.TeakPageScrollState,
     cinema: com.aritxonly.teakui.chrome.TeakPageScrollState,
-    popular: com.aritxonly.teakui.chrome.TeakPageScrollState,
     dynamic: com.aritxonly.teakui.chrome.TeakPageScrollState,
     mine: com.aritxonly.teakui.chrome.TeakPageScrollState,
 ) {
+    // live/popular chrome 现由歌单/本地两个首页 Tab 的网格绑定，不能再绑定旧的直播/热门网格。
     TrackTeakPageScroll(homeFeed.gridState, home)
     TrackTeakPageScroll(dynamicFeed.listState, dynamic)
     TrackTeakPageScroll(mineList, mine)
-    TrackTeakPageScroll(AppGraph.livePageState.gridState, live)
-    TrackTeakPageScroll(AppGraph.popularPageState.gridState, popular)
     TrackTeakPageScroll(AppGraph.bangumiPageState.gridState, bangumi)
     TrackTeakPageScroll(AppGraph.cinemaPageState.gridState, cinema)
 }

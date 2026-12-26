@@ -146,6 +146,7 @@ open class SettingsBindings internal constructor(
     override var loudnessEq: Boolean by projection.property("loudnessEqState", { controller.loudnessEq }, { controller.loudnessEq = it })
     override var resumePlayback: Boolean by projection.property("resumePlaybackState", { controller.resumePlayback }, { controller.resumePlayback = it })
     override var backgroundPip: Boolean by projection.property("backgroundPipState", { controller.backgroundPip }, { controller.backgroundPip = it })
+    override var filterVipTracks: Boolean by projection.property("vipTrackFilterState", { controller.filterVipTracks }, { controller.filterVipTracks = it })
     override var continueAfterVideoExit: Boolean by projection.property("showDiscAfterVideoState", { controller.showDiscAfterVideo }, { controller.showDiscAfterVideo = it })
     override var gestureBrightnessVolume: Boolean by projection.property("gestureBrightnessVolumeState", { controller.gestureBrightnessVolume }, { controller.gestureBrightnessVolume = it })
     override var gestureCenterFullscreen: Boolean by projection.property("gestureCenterFullscreenState", { controller.gestureCenterFullscreen }, { controller.gestureCenterFullscreen = it })

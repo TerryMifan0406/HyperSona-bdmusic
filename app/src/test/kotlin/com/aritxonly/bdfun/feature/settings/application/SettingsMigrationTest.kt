@@ -99,7 +99,10 @@ class SettingsMigrationTest {
             assertEquals(2, state.interfaceStyle)
             state.interfaceStyle = 0
             val restored = SettingsStateHolder.create(prefs, TestHistoryCodec, scope)
-            assertEquals(0, restored.interfaceStyle)
+            // 旧值 0（已下线的哔哩哔哩布局）统一迁移为 HyperOS 4；经典布局 1 可保留。
+            assertEquals(2, restored.interfaceStyle)
+            restored.interfaceStyle = 1
+            assertEquals(1, SettingsStateHolder.create(prefs, TestHistoryCodec, scope).interfaceStyle)
             restored.interfaceStyle = 8
             assertEquals(2, restored.interfaceStyle)
             restored.colorStyle = 8

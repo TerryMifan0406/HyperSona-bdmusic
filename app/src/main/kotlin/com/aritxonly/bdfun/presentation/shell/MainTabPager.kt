@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.pager.PageSize
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.TransformOrigin
@@ -63,6 +64,8 @@ import com.aritxonly.teakui.icons.AdaptiveTeakUIIcons.Companion.current as teakI
 import com.aritxonly.teakui.icons.lucide.Heart
 import com.aritxonly.teakui.icons.lucide.HeartFilled
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
@@ -70,6 +73,7 @@ import com.aritxonly.bdfun.core.model.user.UserProfile
 import com.aritxonly.bdfun.feature.settings.presentation.SettingsBindings
 import com.aritxonly.bdfun.ui.FeedScreen
 import com.aritxonly.bdfun.ui.MineScreen
+import com.aritxonly.bdfun.ui.MusicAddToPlaylistSheet
 import com.aritxonly.bdfun.ui.homeTopBarHeight
 import com.aritxonly.bdfun.account.HyperSonaAccountStore
 import com.aritxonly.bdfun.account.HyperSonaProvider
@@ -80,6 +84,7 @@ import com.aritxonly.bdfun.account.DynamicPlaylistResult
 import com.aritxonly.bdfun.account.HyperSonaAuthBackend
 import com.aritxonly.bdfun.account.HyperSonaTrack
 import com.aritxonly.bdfun.account.MusicPlayback
+import com.aritxonly.bdfun.account.MusicQueueItem
 import com.aritxonly.bdfun.ui.rememberOneTakeAnchor
 import coil.compose.AsyncImage
 import androidx.compose.ui.layout.ContentScale
@@ -109,6 +114,8 @@ internal fun MainTabPager(
     session: UserProfile?, settings: SettingsBindings, dynamicRefreshTick: Int,
     mineList: androidx.compose.foundation.lazy.LazyListState,
     homePageScrollState: com.aritxonly.teakui.chrome.TeakPageScrollState,
+    playlistPageScrollState: com.aritxonly.teakui.chrome.TeakPageScrollState = homePageScrollState,
+    localPageScrollState: com.aritxonly.teakui.chrome.TeakPageScrollState = homePageScrollState,
     homeSection: Int = 0,
     homeInteractive: Boolean = true,
     onHomeSectionChange: (Int) -> Unit = {},
@@ -153,6 +160,8 @@ internal fun MainTabPager(
                 homeAutoPlay = homeAutoPlay,
                 platformSwitchTick = platformSwitchTick,
                 homePageScrollState = homePageScrollState,
+                playlistPageScrollState = playlistPageScrollState,
+                localPageScrollState = localPageScrollState,
             ) }
 
             1 -> MainMineTab(session, settings, mineList)
@@ -183,6 +192,8 @@ private fun HomeSectionPager(
     homeAutoPlay: com.aritxonly.bdfun.feature.home.presentation.HomeLargeCardAutoPlay,
     platformSwitchTick: Int,
     homePageScrollState: com.aritxonly.teakui.chrome.TeakPageScrollState,
+    playlistPageScrollState: com.aritxonly.teakui.chrome.TeakPageScrollState,
+    localPageScrollState: com.aritxonly.teakui.chrome.TeakPageScrollState,
 ) {
     val channels = remember(settings.homeChannels, settings.homeChannelOrder) {
         com.aritxonly.bdfun.core.domain.HomeChannelPolicy.ordered(settings.homeChannels, settings.homeChannelOrder)
@@ -239,7 +250,7 @@ private fun HomeSectionPager(
         val active = interactive && sectionPager.settledPage == page
         HomeSectionContent(
             section, homeFeed, session, settings, topBarHeight, active, context, homeAutoPlay,
-            platformSwitchTick, homePageScrollState,
+            platformSwitchTick, homePageScrollState, playlistPageScrollState, localPageScrollState,
         )
     }
 }
@@ -253,10 +264,12 @@ private fun HomeSectionContent(
     homeAutoPlay: com.aritxonly.bdfun.feature.home.presentation.HomeLargeCardAutoPlay,
     platformSwitchTick: Int,
     homePageScrollState: com.aritxonly.teakui.chrome.TeakPageScrollState,
+    playlistPageScrollState: com.aritxonly.teakui.chrome.TeakPageScrollState,
+    localPageScrollState: com.aritxonly.teakui.chrome.TeakPageScrollState,
 ) {
     when (section) {
-        1 -> MusicChannelPage(title = "歌单", message = "当前平台歌单会显示在这里", topBarHeight = topBarHeight)
-        2 -> MusicChannelPage(title = "本地", message = "本地音乐会显示在这里", topBarHeight = topBarHeight)
+        1 -> com.aritxonly.bdfun.ui.MusicPlaylistTab(topBarHeight, platformSwitchTick, playlistPageScrollState)
+        2 -> com.aritxonly.bdfun.ui.LocalMusicTab(topBarHeight, localPageScrollState)
         else -> MusicHomeCoverFlow(topBarHeight, platformSwitchTick, homePageScrollState)
     }
 }
@@ -280,6 +293,7 @@ private fun MusicHomeCoverFlow(
     homePageScrollState: com.aritxonly.teakui.chrome.TeakPageScrollState,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
     val coverFlowCameraDistance = 14f * density.density
     val colors = MiuixTheme.colorScheme
@@ -289,29 +303,72 @@ private fun MusicHomeCoverFlow(
     val scrollState = rememberScrollState()
     TrackTeakPageScroll(scrollState, homePageScrollState)
     var provider by remember(platformSwitchTick) { mutableStateOf(store.activeProvider()) }
-    var playlists by remember(provider) { mutableStateOf<Map<DynamicPlaylistKind, DynamicPlaylistResult>>(emptyMap()) }
-    var likedTrackIds by remember(provider) { mutableStateOf<Set<String>>(emptySet()) }
+    val accountProfile = store.providerProfile(provider)
+    val accountKey = "${accountProfile.displayName.orEmpty()}|${accountProfile.avatarUrl.orEmpty()}"
+    val cacheKey = remember(provider, accountKey) { MusicHomeSessionCache.key(provider, accountKey) }
+    val cachedSnapshot = remember(cacheKey) { MusicHomeSessionCache.get(cacheKey) }
+    var playlists by remember(cacheKey) { mutableStateOf(cachedSnapshot?.playlists.orEmpty()) }
+    var likedTrackIds by remember(cacheKey) { mutableStateOf(cachedSnapshot?.likedTrackIds.orEmpty()) }
+    var homeRefreshing by remember(cacheKey) { mutableStateOf(false) }
+    var addToPlaylistTrack by remember(provider) { mutableStateOf<HyperSonaTrack?>(null) }
     var pendingFavoriteIds by remember(provider) { mutableStateOf<Set<String>>(emptySet()) }
-    LaunchedEffect(provider) {
-        playlists = emptyMap()
-        val loaded = withContext(Dispatchers.IO) {
-            homeMusicShortcuts.associate { shortcut ->
-                shortcut.kind to (backend?.homePlaylist(provider, shortcut.kind)
-                    ?: DynamicPlaylistResult.Failed("账号服务暂时不可用"))
-            }
-        }
-        playlists = loaded
-        likedTrackIds = (loaded[DynamicPlaylistKind.LIKED_SONGS] as? DynamicPlaylistResult.Available)
+
+    fun likedIdsOf(loaded: Map<DynamicPlaylistKind, DynamicPlaylistResult>): Set<String> =
+        (loaded[DynamicPlaylistKind.LIKED_SONGS] as? DynamicPlaylistResult.Available)
             ?.playlist?.tracks?.mapTo(mutableSetOf()) { track ->
                 if (provider == HyperSonaProvider.KUGOU) track.playbackId?.takeIf(String::isNotBlank) ?: track.id
                 else track.id
             }.orEmpty()
+
+    suspend fun fetchHome(): Map<DynamicPlaylistKind, DynamicPlaylistResult> = withContext(Dispatchers.IO) {
+        if (com.aritxonly.bdfun.BuildConfig.DEBUG) {
+            com.aritxonly.bdfun.data.LogCollector.record("MUSIC_HOME", "load provider=${provider.name}")
+        }
+        homeMusicShortcuts.associate { shortcut ->
+            shortcut.kind to (backend?.homePlaylist(provider, shortcut.kind)
+                ?: DynamicPlaylistResult.Failed("账号服务暂时不可用"))
+        }
+    }
+
+    // 只在本次打开后第一次进入或平台/账号变化时自动加载；切回首页不重复请求。
+    LaunchedEffect(provider, cacheKey) {
+        val cached = MusicHomeSessionCache.get(cacheKey)
+        if (cached != null) {
+            playlists = cached.playlists
+            likedTrackIds = cached.likedTrackIds
+            return@LaunchedEffect
+        }
+        val loaded = fetchHome()
+        val snapshot = MusicHomeSnapshot(loaded, likedIdsOf(loaded))
+        MusicHomeSessionCache.put(cacheKey, snapshot)
+        playlists = snapshot.playlists
+        likedTrackIds = snapshot.likedTrackIds
+    }
+
+    fun refreshHome() {
+        if (homeRefreshing) return
+        homeRefreshing = true
+        scope.launch {
+            val loaded = fetchHome()
+            val snapshot = MusicHomeSnapshot(loaded, likedIdsOf(loaded))
+            MusicHomeSessionCache.put(cacheKey, snapshot)
+            playlists = snapshot.playlists
+            likedTrackIds = snapshot.likedTrackIds
+            homeRefreshing = false
+        }
     }
     val pager = rememberPagerState(
         initialPage = homeMusicShortcuts.indexOfFirst { it.kind == DynamicPlaylistKind.DAILY_RECOMMENDATION }
             .coerceAtLeast(0),
         pageCount = { homeMusicShortcuts.size },
     )
+    Box(Modifier.fillMaxSize()) {
+    com.aritxonly.bdfun.feature.home.presentation.AppPullToRefresh(
+        isRefreshing = homeRefreshing,
+        onRefresh = { refreshHome() },
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(top = topBarHeight),
+    ) {
     Column(Modifier.fillMaxSize().verticalScroll(scrollState).padding(top = topBarHeight + 14.dp, bottom = 18.dp)) {
       BoxWithConstraints(Modifier.fillMaxWidth().height(248.dp)) {
         val cardWidth = minOf(maxWidth * 0.68f, 248.dp)
@@ -428,16 +485,11 @@ private fun MusicHomeCoverFlow(
             if (provider == HyperSonaProvider.KUGOU) track.playbackId?.takeIf(String::isNotBlank) ?: track.id
             else track.id
         }
-        val playTrack: (HyperSonaTrack) -> Unit = { track ->
-            scope.launch {
-                val quality = com.aritxonly.bdfun.account.MusicQualitySettings.defaultQuality(context, provider)
-                val url = withContext(Dispatchers.IO) { backend?.resolvePlayback(provider, track, quality)?.url }
-                if (url.isNullOrBlank()) {
-                    android.widget.Toast.makeText(context, "暂时无法获取这首歌的播放地址", android.widget.Toast.LENGTH_SHORT).show()
-                } else {
-                    runCatching { MusicPlayback.play(context, provider, track, url) }
-                        .onFailure { android.widget.Toast.makeText(context, "歌曲播放失败", android.widget.Toast.LENGTH_SHORT).show() }
-                }
+        val playTracks: (List<HyperSonaTrack>, Int) -> Unit = { tracks, index ->
+            if (index in tracks.indices) {
+                val queue = tracks.map { track -> MusicQueueItem(provider, track, url = "") }
+                runCatching { MusicPlayback.playQueue(context, queue, index) }
+                    .onFailure { android.widget.Toast.makeText(context, "歌曲播放失败", android.widget.Toast.LENGTH_SHORT).show() }
             }
         }
         val toggleLike: (HyperSonaTrack, Boolean) -> Unit = toggle@{ track, liked ->
@@ -447,27 +499,57 @@ private fun MusicHomeCoverFlow(
                 pendingFavoriteIds = pendingFavoriteIds + key
                 try {
                     val saved = runCatching { backend?.setTrackLiked(provider, track, liked) == true }.getOrDefault(false)
-                    if (saved) likedTrackIds = if (liked) likedTrackIds + key else likedTrackIds - key
+                    if (saved) {
+                        val next = if (liked) likedTrackIds + key else likedTrackIds - key
+                        likedTrackIds = next
+                        MusicHomeSessionCache.updateLiked(cacheKey, next)
+                    }
                     else android.widget.Toast.makeText(context, "收藏同步失败，请检查账号或网络", android.widget.Toast.LENGTH_SHORT).show()
                 } finally {
                     pendingFavoriteIds = pendingFavoriteIds - key
                 }
             }
         }
-        HomeMusicTrackList("每日推荐", dailyTracks, likedTrackIds, pendingFavoriteIds, playTrack, toggleLike, favoriteKey)
-        HomeMusicTrackList("排行榜", rankingTracks, likedTrackIds, pendingFavoriteIds, playTrack, toggleLike, favoriteKey)
+        HomeMusicTrackList(
+            "每日推荐", dailyTracks, likedTrackIds, pendingFavoriteIds,
+            onTrackClick = { index -> playTracks(dailyTracks, index) },
+            onToggleLike = toggleLike, favoriteKey = favoriteKey,
+            onTrackLongPress = { track ->
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                addToPlaylistTrack = track
+            },
+        )
+        HomeMusicTrackList(
+            "排行榜", rankingTracks, likedTrackIds, pendingFavoriteIds,
+            onTrackClick = { index -> playTracks(rankingTracks, index) },
+            onToggleLike = toggleLike, favoriteKey = favoriteKey,
+            onTrackLongPress = { track ->
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                addToPlaylistTrack = track
+            },
+        )
+    }
+    }
+        MusicAddToPlaylistSheet(
+            visible = addToPlaylistTrack != null,
+            provider = provider,
+            track = addToPlaylistTrack,
+            onDismiss = { addToPlaylistTrack = null },
+        )
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun HomeMusicTrackList(
     title: String,
     tracks: List<HyperSonaTrack>,
     likedTrackIds: Set<String>,
     pendingFavoriteIds: Set<String>,
-    onTrackClick: (HyperSonaTrack) -> Unit,
+    onTrackClick: (Int) -> Unit,
     onToggleLike: (HyperSonaTrack, Boolean) -> Unit,
     favoriteKey: (HyperSonaTrack) -> String,
+    onTrackLongPress: (HyperSonaTrack) -> Unit,
 ) {
     Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 8.dp)) {
         Text(title, color = MiuixTheme.colorScheme.onBackground, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
@@ -477,7 +559,11 @@ private fun HomeMusicTrackList(
         } else {
             tracks.take(8).forEachIndexed { index, track ->
                 Row(
-                    modifier = Modifier.fillMaxWidth().clickable { onTrackClick(track) }
+                    modifier = Modifier.fillMaxWidth()
+                        .combinedClickable(
+                            onClick = { onTrackClick(index) },
+                            onLongClick = { onTrackLongPress(track) },
+                        )
                         .padding(vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -560,6 +646,6 @@ private fun MainMineTab(session: UserProfile?, settings: SettingsBindings, mineL
         onOpenDeveloper = { url -> runCatching { openInAppWebPage(context, url) } },
         onOpenUserNotice = { navigateToUserNotice(context) },
         onOpenCredits = { navigateToCredits(context) },
-        onOpenProject = { runCatching { openInAppWebPage(context, "https://github.com/QxTeak/bdFun") } },
+        onOpenProject = { runCatching { openInAppWebPage(context, "https://github.com/TerryMifan0406/HyperSona-bdmusic") } },
     )
 }

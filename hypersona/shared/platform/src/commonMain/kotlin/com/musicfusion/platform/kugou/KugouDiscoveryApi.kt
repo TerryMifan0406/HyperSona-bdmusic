@@ -678,16 +678,17 @@ class KugouDiscoveryApi(
             extraHeaders = listOf(HttpHeader.of("kg-tid", "220"))
         ) ?: return networkFailure()
         failureFromRoot(root)?.let { return it }
+        val directValues = (root.get("data") as? JsonValue.ArrayValue)?.values()
         val data = root.objectField("data")
-            ?: return KugouCloudResult.Failure("歌手歌曲响应缺少 data")
-        val values = data.arrayAny("info", "list", "songs", "audio_list")
+        val values = directValues
+            ?: data?.arrayAny("info", "list", "songs", "audio_list")
             ?: return KugouCloudResult.Failure("歌手歌曲结构未识别")
         return KugouCloudResult.Success(
             KugouDiscoveryPage(
                 items = values.mapNotNull(::parseTrack),
                 page = safePage,
                 pageSize = safePageSize,
-                total = data.intAny("total") ?: values.size
+                total = root.intAny("total") ?: data?.intAny("total") ?: values.size
             )
         )
     }
@@ -723,7 +724,9 @@ class KugouDiscoveryApi(
             hash = obj.strAny("FileHash", "hash", "hash_128", "Hash128")
                 ?.takeIf { it.isNotBlank() },
             albumAudioId = obj.numAny("album_audio_id", "MixSongID", "mixsongid", "AlbumAudioID"),
-            artistId = obj.arrayFirstNum("SingerId", "singerid", "author_id")
+            artistId = obj.strAny("author_id", "authorid", "singerid", "singer_id")
+                ?.takeIf { it.isNotBlank() && it != "0" }
+                ?: obj.arrayFirstNum("SingerId", "singerid", "author_id")
                 ?: obj.arrayObjectFirstNum(
                     arrayNames = listOf("Singers", "singers", "authors"),
                     fieldNames = listOf("id", "author_id", "singerid"),
@@ -745,7 +748,7 @@ class KugouDiscoveryApi(
             ),
             privilege = obj.intAny("privilege", "Privilege", "128Privilege") ?: 0,
             payType = obj.intAny("pay_type", "PayType", "HQPayType") ?: 0,
-            songId = obj.numAny("songid", "song_id", "SongId", "SongID"),
+            songId = obj.numAny("songid", "song_id", "SongId", "SongID", "audio_id"),
             curMark = obj.strAny("cur_mark", "curMark")?.takeIf { it.isNotBlank() },
         )
     }
@@ -787,9 +790,17 @@ class KugouDiscoveryApi(
             id = id,
             name = sanitize(name),
             coverUrl = secureUrl(
-                obj.strAny("sizable_cover", "avatar", "avatar_url", "img", "pic", "cover")
+                obj.strAny(
+                    "sizable_avatar",
+                    "sizable_cover",
+                    "avatar",
+                    "avatar_url",
+                    "img",
+                    "pic",
+                    "cover",
+                )
             ),
-            followers = obj.longAny("fans", "follower_count", "followers"),
+            followers = obj.longAny("fans", "fansnums", "follower_count", "followers"),
             songCount = obj.intAny("song_count", "songcount", "audio_count"),
             albumCount = obj.intAny("album_count", "albumcount")
         )

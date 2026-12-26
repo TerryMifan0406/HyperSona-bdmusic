@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -64,6 +65,7 @@ import com.aritxonly.bdfun.ui.ActivityPageOptions
 import com.aritxonly.bdfun.ui.HyperSonaAboutAccount
 import com.aritxonly.bdfun.ui.HyperSonaAboutPage
 import com.aritxonly.bdfun.ui.TeakActivityScaffold
+import com.aritxonly.teakui.chrome.TeakChromeDefaults
 import com.aritxonly.teakui.material.TeakSlotButton
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
@@ -160,6 +162,41 @@ private fun HyperSonaAccountContent(
 
     LaunchedEffect(refreshToken) { refreshAccounts() }
 
+    fun submitNeteaseWebCookie(raw: String, returnImmediately: Boolean) {
+        if (returnImmediately) page = AccountPage.Provider(HyperSonaProvider.NETEASE)
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val imported = backend.neteaseAccount.importCookie(raw)
+                if (imported.state == NeteaseAccountState.STORED_UNVERIFIED) {
+                    backend.neteaseAccount.validate()
+                } else imported
+            }
+            netease = result
+            if (result.connected()) {
+                store.saveProviderProfile(HyperSonaProvider.NETEASE, result.verifiedDisplayName, result.avatarUrl)
+            } else {
+                store.clearProviderProfile(HyperSonaProvider.NETEASE)
+            }
+            refreshToken++
+            page = AccountPage.Provider(HyperSonaProvider.NETEASE)
+        }
+    }
+
+    fun submitQqWebCookie(raw: String, returnImmediately: Boolean) {
+        if (returnImmediately) page = AccountPage.Provider(HyperSonaProvider.QQ)
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { backend.qqAccount.importCookie(raw) }
+            qq = result
+            if (result.connected) {
+                store.saveProviderProfile(HyperSonaProvider.QQ, result.displayName, result.avatarUrl)
+            } else {
+                store.clearProviderProfile(HyperSonaProvider.QQ)
+            }
+            refreshToken++
+            page = AccountPage.Provider(HyperSonaProvider.QQ)
+        }
+    }
+
     val title = when (val current = page) {
         is AccountPage.Provider -> current.provider.label()
         is AccountPage.WebLogin -> "${current.provider.label()}登录"
@@ -167,13 +204,24 @@ private fun HyperSonaAccountContent(
     }
 
     fun closePage() {
-        page = when (val current = page) {
-            is AccountPage.WebLogin -> AccountPage.Provider(current.provider)
-            AccountPage.KugouQr -> AccountPage.Provider(HyperSonaProvider.KUGOU)
-            is AccountPage.Provider -> {
-                onBack()
-                current
+        when (val current = page) {
+            is AccountPage.WebLogin -> {
+                // 离开网页登录页时先读取已写入的 Cookie：网易/QQ 登录页可能是 SPA 或
+                // 通过 AJAX 完成，onPageFinished 不一定再次触发，首次返回不能丢登录态。
+                val raw = readWebLoginCookie(current.provider)
+                if (hasWebLoginCookie(current.provider, raw)) {
+                    runCatching { CookieManager.getInstance().flush() }
+                    if (current.provider == HyperSonaProvider.NETEASE) {
+                        submitNeteaseWebCookie(raw, returnImmediately = true)
+                    } else {
+                        submitQqWebCookie(raw, returnImmediately = true)
+                    }
+                } else {
+                    page = AccountPage.Provider(current.provider)
+                }
             }
+            AccountPage.KugouQr -> page = AccountPage.Provider(HyperSonaProvider.KUGOU)
+            is AccountPage.Provider -> onBack()
         }
     }
 
@@ -221,38 +269,9 @@ private fun HyperSonaAccountContent(
             )
             is AccountPage.WebLogin -> HyperSonaWebLoginPage(
                 provider = current.provider,
-                onClose = { page = AccountPage.Provider(current.provider) },
-                onCookieAcquired = { cookie ->
-                    scope.launch {
-                        val result = withContext(Dispatchers.IO) {
-                            val imported = backend.neteaseAccount.importCookie(cookie)
-                            if (imported.state == NeteaseAccountState.STORED_UNVERIFIED) {
-                                backend.neteaseAccount.validate()
-                            } else imported
-                        }
-                        netease = result
-                        if (result.connected()) {
-                            store.saveProviderProfile(HyperSonaProvider.NETEASE, result.verifiedDisplayName, result.avatarUrl)
-                        } else {
-                            store.clearProviderProfile(HyperSonaProvider.NETEASE)
-                        }
-                        refreshToken++
-                        page = AccountPage.Provider(current.provider)
-                    }
-                },
-                onQqCookieAcquired = { cookie ->
-                    scope.launch {
-                        val result = withContext(Dispatchers.IO) { backend.qqAccount.importCookie(cookie) }
-                        qq = result
-                        if (result.connected) {
-                            store.saveProviderProfile(HyperSonaProvider.QQ, result.displayName, result.avatarUrl)
-                        } else {
-                            store.clearProviderProfile(HyperSonaProvider.QQ)
-                        }
-                        refreshToken++
-                        page = AccountPage.Provider(current.provider)
-                    }
-                },
+                onClose = ::closePage,
+                onCookieAcquired = { cookie -> submitNeteaseWebCookie(cookie, returnImmediately = false) },
+                onQqCookieAcquired = { cookie -> submitQqWebCookie(cookie, returnImmediately = false) },
             )
             AccountPage.KugouQr -> {
                 val encoder = remember { ZxingQrEncoder() }
@@ -279,17 +298,16 @@ private fun ProviderAccountPage(
     onClear: () -> Unit,
 ) {
     val colors = MiuixTheme.colorScheme
+    val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + TeakChromeDefaults.TopBarHeight
     var cookie by remember(provider) { mutableStateOf("") }
     val status = when (provider) {
         HyperSonaProvider.KUGOU -> kugou?.detail ?: kugou?.state?.label() ?: "未登录"
         HyperSonaProvider.NETEASE -> netease?.detail ?: netease?.state?.label() ?: "未登录"
         HyperSonaProvider.QQ -> qq?.detail ?: if (qq?.connected == true) "QQ 音乐登录态有效" else "未登录"
     }
-    Column(Modifier.fillMaxSize().padding(start = 16.dp, end = 16.dp, top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 10.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.fillMaxSize().padding(start = 16.dp, end = 16.dp, top = topInset + 10.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(colors.surfaceContainer).padding(16.dp)) {
-            Text(provider.label(), color = colors.onBackground, fontSize = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Spacer(Modifier.height(6.dp))
-            Text(status, color = colors.onBackgroundVariant, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(status, color = colors.onBackground, fontSize = 15.sp, fontWeight = FontWeight.Medium, lineHeight = 21.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(14.dp))
             TeakSlotButton(onClick = onLogin, modifier = Modifier.fillMaxWidth()) { Text(if (provider == HyperSonaProvider.KUGOU) "酷狗二维码登录" else "网页登录") }
             Spacer(Modifier.height(8.dp))
@@ -317,7 +335,6 @@ private fun HyperSonaWebLoginPage(
 ) {
     val context = LocalContext.current
     val isQq = provider == HyperSonaProvider.QQ
-    val cookieUrl = if (isQq) "https://y.qq.com" else "https://music.163.com"
     val loginUrl = if (isQq) "https://y.qq.com/n/ryqq/profile" else "https://music.163.com/m/login"
     val loginHost = if (isQq) "y.qq.com" else "music.163.com"
     var status by remember { mutableStateOf("请在网页中完成${provider.label()}登录") }
@@ -325,19 +342,32 @@ private fun HyperSonaWebLoginPage(
     var browser by remember { mutableStateOf<WebView?>(null) }
     var acquired by remember { mutableStateOf(false) }
 
-    fun readCookie() {
-        val manager = CookieManager.getInstance()
-        manager.flush()
-        // Keep the host-scoped Cookie string intact. Cross-host flattening can
-        // silently replace a QQ session cookie with a stale same-name value.
-        val raw = manager.getCookie(cookieUrl).orEmpty()
-        val valid = if (isQq) com.aritxonly.bdfun.account.QqMusicAccountService.hasLogin(raw) else raw.contains("MUSIC_U=")
-        if (!valid) status = "尚未检测到登录凭证" else if (acquired) {
+    fun readCookie(raw: String = readWebLoginCookie(provider)) {
+        if (!hasWebLoginCookie(provider, raw)) {
+            status = "尚未检测到登录凭证"
+        } else if (acquired) {
             status = "登录态已提交，正在验证…"
         } else {
             acquired = true
             status = "已读取登录态，正在保存…"
+            // Flush only once when a valid session is actually taken; polling must stay
+            // read-only, otherwise repeated CookieManager.flush() flashes the WebView on
+            // some MediaTek/Dimensity devices.
+            runCatching { CookieManager.getInstance().flush() }
             if (isQq) onQqCookieAcquired(raw) else onCookieAcquired(raw)
+        }
+    }
+
+    LaunchedEffect(provider) {
+        // 网易 H5 登录常通过 AJAX/hash 路由完成，不一定会触发新的 onPageFinished；
+        // 轮询只读内存中的 Cookie，不调用 flush，避免在部分天玑设备上反复刷新 WebView 画面。
+        while (isActive && !acquired) {
+            delay(700)
+            val raw = readWebLoginCookie(provider)
+            if (hasWebLoginCookie(provider, raw)) {
+                readCookie(raw)
+                break
+            }
         }
     }
 
@@ -346,26 +376,33 @@ private fun HyperSonaWebLoginPage(
     }
     BackHandler { onClose() }
 
-    Column(Modifier.fillMaxSize().navigationBarsPadding().padding(top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding())) {
+    val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + TeakChromeDefaults.TopBarHeight
+    Column(Modifier.fillMaxSize().navigationBarsPadding().padding(top = topInset)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("${provider.label()}登录", color = MiuixTheme.colorScheme.onBackground, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(status, color = MiuixTheme.colorScheme.onBackgroundVariant, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            TeakSlotButton(onClick = ::readCookie, enabled = !loading) { Text("读取登录态") }
+            Text(status, color = MiuixTheme.colorScheme.onBackgroundVariant, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Spacer(Modifier.width(8.dp))
+            TeakSlotButton(onClick = { readCookie() }, enabled = !loading) { Text("读取登录态") }
         }
         if (loading) Box(Modifier.fillMaxWidth().height(2.dp).background(MiuixTheme.colorScheme.primary.copy(alpha = 0.35f)))
         AndroidView(factory = {
             WebView(context).apply {
                 browser = this
                 layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-                setBackgroundColor(Color.TRANSPARENT)
+                setBackgroundColor(Color.WHITE)
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
                 settings.allowFileAccess = false
                 settings.allowContentAccess = false
                 settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 settings.userAgentString = if (isQq) "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/140.0.0.0 Safari/537.36" else "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 Chrome/140.0.0.0 Mobile Safari/537.36"
+                if (isQq) {
+                    // QQ 网页登录是桌面布局：默认按整页概览缩放并缩到最小，避免只露出左上角。
+                    settings.useWideViewPort = true
+                    settings.loadWithOverviewMode = true
+                    settings.setSupportZoom(true)
+                    settings.builtInZoomControls = true
+                    settings.displayZoomControls = false
+                }
                 CookieManager.getInstance().setAcceptCookie(true)
                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                 webViewClient = object : WebViewClient() {
@@ -373,12 +410,12 @@ private fun HyperSonaWebLoginPage(
                     override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) { loading = true }
                     override fun onPageFinished(view: WebView, url: String?) {
                         loading = false
+                        if (isQq) {
+                            view.post { repeat(12) { view.zoomOut() } }
+                        }
                         if (!acquired && url != null && android.net.Uri.parse(url).host == loginHost) {
-                            val cookie = CookieManager.getInstance().getCookie(cookieUrl).orEmpty()
-                            val valid = if (isQq) {
-                                com.aritxonly.bdfun.account.QqMusicAccountService.hasLogin(cookie)
-                            } else cookie.contains("MUSIC_U=")
-                            if (valid) readCookie()
+                            val cookie = readWebLoginCookie(provider)
+                            if (hasWebLoginCookie(provider, cookie)) readCookie(cookie)
                         }
                     }
                     override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) { if (request.isForMainFrame) { loading = false; status = "网页加载失败，请重试" } }
@@ -430,7 +467,8 @@ private fun KugouQrLoginPage(
         }
     }
 
-    Column(Modifier.fillMaxSize().navigationBarsPadding().padding(start = 16.dp, end = 16.dp, top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 12.dp, bottom = 20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+    val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + TeakChromeDefaults.TopBarHeight
+    Column(Modifier.fillMaxSize().navigationBarsPadding().padding(start = 16.dp, end = 16.dp, top = topInset + 12.dp, bottom = 20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(MiuixTheme.colorScheme.surfaceContainer).padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             val bitmap = image
             if (bitmap != null) Image(bitmap, "酷狗登录二维码", Modifier.size(260.dp), contentScale = ContentScale.Fit)
@@ -459,6 +497,25 @@ private class ZxingQrEncoder(private val sizePx: Int = 640) : QrEncoder {
         return QrMatrix.of(sizePx)
     }
 }
+
+private const val NETEASE_WEB_COOKIE_URL = "https://music.163.com"
+private const val QQ_WEB_COOKIE_URL = "https://y.qq.com"
+
+// Keep the host-scoped Cookie string intact. Cross-host flattening can silently
+// replace a QQ session cookie with a stale same-name value.
+private fun readWebLoginCookie(provider: HyperSonaProvider): String {
+    val manager = CookieManager.getInstance()
+    val url = if (provider == HyperSonaProvider.QQ) QQ_WEB_COOKIE_URL else NETEASE_WEB_COOKIE_URL
+    // Never flush here: read-only polling runs every few hundred ms while the WebView is visible.
+    return manager.getCookie(url).orEmpty()
+}
+
+private fun hasWebLoginCookie(provider: HyperSonaProvider, raw: String): Boolean =
+    if (provider == HyperSonaProvider.QQ) {
+        com.aritxonly.bdfun.account.QqMusicAccountService.hasLogin(raw)
+    } else {
+        raw.contains("MUSIC_U=")
+    }
 
 private fun HyperSonaProvider.label(): String = when (this) {
     HyperSonaProvider.KUGOU -> "酷狗音乐"

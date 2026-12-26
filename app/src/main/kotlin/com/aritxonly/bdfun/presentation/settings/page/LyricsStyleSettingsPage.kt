@@ -83,7 +83,8 @@ internal fun LyricsSettingsScreen() {
                         valueText = "${prefs.fontSizeSp.roundToInt()} sp",
                         valueRange = LYRIC_FONT_SIZE_MIN_SP..LYRIC_FONT_SIZE_MAX_SP,
                         keyPoints = listOf(LYRIC_FONT_SIZE_DEFAULT_SP),
-                        magnetThreshold = 0.6f,
+                        // 磁吸阈值是区间比例：0.6f 会覆盖 18..36 的整个范围导致字号永远锁在默认值。
+                        magnetThreshold = 0.6f / (LYRIC_FONT_SIZE_MAX_SP - LYRIC_FONT_SIZE_MIN_SP),
                         onValueChange = { value -> update({ it.copy(fontSizeSp = value) }) },
                         onValueChangeFinished = { update({ it }, persist = true) },
                     )

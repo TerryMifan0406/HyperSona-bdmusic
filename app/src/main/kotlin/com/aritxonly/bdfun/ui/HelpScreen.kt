@@ -29,24 +29,24 @@ fun HelpScreen() {
         item(key = "help-qa") {
             TeakSettingsCard(title = "常见问题") {
                 HelpQaRow(
-                    question = "为什么我无法播放视频？",
-                    answer = "大概率由于账号被哔哩哔哩风控，请切换小号后重试。",
+                    question = "为什么某些歌曲无法播放？",
+                    answer = "可能受平台版权、会员权限、网络或接口调整影响，请稍后重试，或切换音质、切换平台账号后再试。",
                 )
                 HelpQaRow(
                     question = "唱片如何使用？",
-                    answer = "左/右划动唱片进入下/上一集；上划唱片关闭；下划唱片在 HyperOS 4 布局下切换为搜索；长按唱片暂停/继续；单击唱片可回到原页面。",
+                    answer = "播放音乐后唱片会随当前歌曲显示；在播放页可控制播放、切歌、查看歌词与播放队列。",
                 )
                 HelpQaRow(
-                    question = "是否会更新账号密码登录？",
-                    answer = "本项目仅供学习研究，无意获取任何数据，也不可替代Bilibili官方客户端，因此绝不会提供账号密码登录的形式",
+                    question = "是否支持账号密码登录？",
+                    answer = "不支持。HyperSona 仅使用各音乐平台的官方网页登录态或导入 Cookie，不会要求或保存账号密码。",
                 )
                 HelpQaRow(
-                    question = "为什么功能这么少？",
-                    answer = "bdFun无意对标其他任何第三方哔哩哔哩客户端，仅为个人学习研究项目，一切功能与视觉上的设计，均从个人角度出发，以简洁美观为核心，提供所见即所得的直观体验。",
+                    question = "HyperSona 是什么？",
+                    answer = "HyperSona 是基于 bdFun 开发的第三方非官方开源音乐播放器，接入酷狗音乐、网易云音乐、QQ 音乐，仅供个人学习研究与非商业使用。",
                 )
                 HelpQaRow(
-                    question = "可以加入从动态页顶部头像处进入直播间吗？",
-                    answer = "bdFun 一直具有这个功能，只需要长按该主播头像。",
+                    question = "如何切换音乐平台？",
+                    answer = "点击首页顶栏右侧的平台图标，即可在酷狗音乐、网易云音乐、QQ 音乐之间切换。",
                 )
                 HelpFeedbackRow()
             }
@@ -102,7 +102,7 @@ private fun HelpFeedbackRow() {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             HelpFeedbackLink("Telegram 群组") { open("https://t.me/+tQrDYf-hb702ZjM1") }
             HelpFeedbackLink("QQ 群组") { openSettingsQqGroup(context) }
-            HelpFeedbackLink("GitHub Issue") { open("https://github.com/QxTeak/bdFun/issues") }
+            HelpFeedbackLink("GitHub Issue") { open("https://github.com/TerryMifan0406/HyperSona-bdmusic/issues") }
         }
     }
 }

@@ -91,7 +91,7 @@ private fun NoticeTipsCard() {
     val colors = MiuixTheme.colorScheme
     TeakSettingsCard(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-            GuideNote("HyperSona 是第三方非官方开源音乐播放器，与酷狗音乐、网易云音乐、QQ 音乐及哔哩哔哩等平台无隶属、授权或合作关系。")
+            GuideNote("HyperSona 是第三方非官方开源音乐播放器，与酷狗音乐、网易云音乐、QQ 音乐等音乐平台及其关联公司无隶属、授权、合作或背书关系。")
             GuideNote("歌曲信息、播放地址、歌词、封面等内容来自对应平台的公开或官方接口，版权归原平台及权利人所有。")
             GuideNote("请仅用于个人学习、研究与合法用途，勿用于商业、批量抓取或侵犯他人权益；账号与风控风险由使用者自行承担。")
             GuideNote("登录凭据仅保存在本机，不会上传到开发者服务器；接口可能随平台调整而失效。")

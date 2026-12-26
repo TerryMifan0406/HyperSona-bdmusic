@@ -51,6 +51,8 @@ private fun appearanceBindings(repository: SettingsRepository) = mapOf(
 )
 
 private fun playbackBindings(repository: SettingsRepository) = mapOf(
+    "filter_vip_tracks" to IndexedSettingBinding({ SettingValue.Flag(repository.playback.filterVipTracks) },
+        { repository.playback.filterVipTracks = (it as SettingValue.Flag).value }),
     "show_disc_after_video" to IndexedSettingBinding({ SettingValue.Flag(repository.playback.showDiscAfterVideo) },
         { repository.playback.showDiscAfterVideo = (it as SettingValue.Flag).value }),
     "background_pip" to IndexedSettingBinding({ SettingValue.Flag(repository.playback.backgroundPip) },

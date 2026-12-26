@@ -21,6 +21,7 @@ internal fun androidx.compose.foundation.layout.BoxScope.MainBottomNavigation(
     onBarItem: (AdaptiveDockItem) -> Unit, onBarDrag: (AdaptiveDockItem) -> Unit,
     onSearch: () -> Unit, onOpenVideo: (VideoItem) -> Unit,
     onBottomSearch: () -> Unit,
+    miniPlayerVisible: Boolean = false,
 ) {
     val visual = rememberMainBottomNavigationVisual(settings, dark, wideNavigation, searchVisible, tabItems.size)
     if (visual.tabBarAlpha > 0.01f) {
@@ -41,7 +42,10 @@ internal fun androidx.compose.foundation.layout.BoxScope.MainBottomNavigation(
                         .blockTouches(visual.tabBarCovered),
                 )
             } else {
-                MainWideNavigation(settings, tabItems, selectedKey, onBarItem, onBarDrag, visual, onSearch, onOpenVideo)
+                MainWideNavigation(
+                    settings, tabItems, selectedKey, onBarItem, onBarDrag, visual, onSearch, onOpenVideo,
+                    miniPlayerVisible = miniPlayerVisible,
+                )
             }
         } else if (TeakUiStyle.current.layout.edgeNavigation) {
 

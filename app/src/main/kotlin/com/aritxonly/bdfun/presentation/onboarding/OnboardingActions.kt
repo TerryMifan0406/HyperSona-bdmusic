@@ -21,6 +21,6 @@ internal class OnboardingActions(private val controller: OnboardingStateHolder, 
     fun setBottomBarRaise(value: Boolean) = controller.setBottomBarRaise(value)
     fun setScrollTopEnabled(value: Boolean) = controller.setScrollTopEnabled(value)
     fun setBlurEnabled(value: Boolean) = controller.setBlurEnabled(value)
-    fun setContinueAfterVideoExit(value: Boolean) = controller.setContinueAfterVideoExit(value)
     fun setContinueAfterAppExit(value: Boolean) = controller.setContinueAfterAppExit(value)
+    fun setFilterVipTracks(value: Boolean) = controller.setFilterVipTracks(value)
 }

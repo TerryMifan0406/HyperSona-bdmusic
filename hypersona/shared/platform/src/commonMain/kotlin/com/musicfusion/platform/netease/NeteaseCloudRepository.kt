@@ -171,6 +171,22 @@ class NeteaseCloudRepository(
         return api.setPlaylistSubscribed(credential, playlistId, subscribed)
     }
 
+    override fun addTrackToPlaylist(
+        playlistId: String,
+        trackId: String
+    ): NeteaseCloudResult<Unit> {
+        val credential = account.credential() ?: return NeteaseCloudResult.NoCredential()
+        return api.addTrackToPlaylist(credential, playlistId, trackId)
+    }
+
+    override fun removeTracksFromPlaylist(
+        playlistId: String,
+        trackIds: List<String>
+    ): NeteaseCloudResult<Unit> {
+        val credential = account.credential() ?: return NeteaseCloudResult.NoCredential()
+        return api.removeTracksFromPlaylist(credential, playlistId, trackIds)
+    }
+
     override fun setAlbumSubscribed(
         albumId: String,
         subscribed: Boolean

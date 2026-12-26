@@ -32,6 +32,8 @@ interface NeteaseMusicGateway {
     fun lyrics(trackId: String): NeteaseCloudResult<NeteaseLyricPayload>
     fun comments(trackId: String, limit: Int = 30, offset: Int = 0): NeteaseCloudResult<List<NeteaseComment>>
     fun setTrackLiked(trackId: String, liked: Boolean): NeteaseCloudResult<Unit>
+    fun addTrackToPlaylist(playlistId: String, trackId: String): NeteaseCloudResult<Unit>
+    fun removeTracksFromPlaylist(playlistId: String, trackIds: List<String>): NeteaseCloudResult<Unit>
     fun setPlaylistSubscribed(playlistId: String, subscribed: Boolean): NeteaseCloudResult<Unit>
     fun setAlbumSubscribed(albumId: String, subscribed: Boolean): NeteaseCloudResult<Unit>
     fun setArtistSubscribed(artistId: String, subscribed: Boolean): NeteaseCloudResult<Unit>

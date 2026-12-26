@@ -44,7 +44,6 @@ internal fun BasicPage(settings: OnboardingBasicSettings, actions: OnboardingAct
 private data class InterfaceStyleOption(val value: Int, val label: String)
 private val INTERFACE_STYLE_OPTIONS = listOf(
     InterfaceStyleOption(2, "HyperOS 4"),
-    InterfaceStyleOption(0, "哔哩哔哩"),
     InterfaceStyleOption(1, "经典"),
 )
 
@@ -83,16 +82,16 @@ private fun OnboardingAppearanceCard(settings: OnboardingBasicSettings, actions:
 private fun OnboardingPlaybackCard(settings: OnboardingBasicSettings, actions: OnboardingActions) {
     TeakSettingsCard(title = "播放", modifier = Modifier.fillMaxWidth()) {
         TeakSettingsSwitchRow(
-            title = "退出视频后继续播放",
-            description = "与设置页同一个开关，关闭后离开视频页立即暂停",
-            checked = settings.continueAfterVideoExit,
-            onCheckedChange = { actions.setContinueAfterVideoExit(it) },
-        )
-        TeakSettingsSwitchRow(
             title = "后台播放",
-            description = "退出 App 或锁屏后继续播放，与视频页「更多」里的后台播放相同",
+            description = "退出 App 或锁屏后继续播放",
             checked = settings.continueAfterAppExit,
             onCheckedChange = { actions.setContinueAfterAppExit(it) },
+        )
+        TeakSettingsSwitchRow(
+            title = "自动过滤 VIP/付费歌曲",
+            description = "歌单、每日推荐与搜索结果自动隐藏 VIP/付费歌曲，不修改平台原歌单",
+            checked = settings.filterVipTracks,
+            onCheckedChange = { actions.setFilterVipTracks(it) },
         )
     }
 }

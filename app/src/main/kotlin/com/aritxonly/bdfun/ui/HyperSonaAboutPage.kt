@@ -79,7 +79,7 @@ internal fun HyperSonaAboutPage(
                 }
             }
             TeakSettingsGroupCard(title = "开发者") {
-                item("developer-terrymifan") { DeveloperRow("TerryMifan", R.drawable.dev_terrymifan, "", onOpenDeveloper) }
+                item("developer-terrymifan") { DeveloperRow("TerryMifan", R.drawable.dev_terrymifan, "https://www.coolapk.com/u/38791172", onOpenDeveloper) }
             }
             TeakSettingsGroupCard(title = "贡献者") {
                 item("contributor-aritx") { DeveloperRow("AritxOnly", R.drawable.dev_artix, "https://github.com/AritxOnly", onOpenDeveloper) }

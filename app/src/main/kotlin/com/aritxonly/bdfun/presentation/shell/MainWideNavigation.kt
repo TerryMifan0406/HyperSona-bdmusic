@@ -5,8 +5,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -33,6 +35,7 @@ internal fun androidx.compose.foundation.layout.BoxScope.MainWideNavigation(
     onBarItem: (AdaptiveDockItem) -> Unit, onBarDrag: (AdaptiveDockItem) -> Unit,
     visual: MainBottomNavigationVisual,
     onSearch: () -> Unit, onOpenVideo: (VideoItem) -> Unit,
+    miniPlayerVisible: Boolean = false,
 ) {
     // B 站布局：唱片直接占右下角搜索键的位置，底部不再有搜索键（搜索走顶部搜索框）。
     // HyperOS 4：搜索键保留，唱片压在它上面。
@@ -54,7 +57,20 @@ internal fun androidx.compose.foundation.layout.BoxScope.MainWideNavigation(
                     .homePortraitHold(tabItems.size, enabled = !visual.tabBarCovered),
                 selectedColor = visual.barSelectedColor)
         }
-        Spacer(Modifier.weight(1f))
+        if (miniPlayerVisible) {
+            Spacer(Modifier.width(12.dp))
+            Box(
+                modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                MusicMiniPlayer(
+                    Modifier.fillMaxWidth().height(TeakFloatingTabBarDefaults.CurrentHeight),
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+        } else {
+            Spacer(Modifier.weight(1f))
+        }
         Box(contentAlignment = Alignment.Center) {
             // B 站布局宽屏不保留底部搜索键（搜索只走顶部搜索框），这个位置留给唱片；
             // 没有唱片播放时也保持空位，不再把搜索键塞回来。

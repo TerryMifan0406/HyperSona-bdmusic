@@ -11,39 +11,13 @@
     ]
   },
   {
-    "id": "playback",
-    "title": "观看体验",
+    "id": "music",
+    "title": "音乐与歌词",
     "entries": [
-      {
-        "route": "settings/player",
-        "icon": "Play",
-        "color": "#3482FF"
-      },
-      {
-        "route": "settings/video",
-        "icon": "Messages",
-        "color": "#30B961"
-      },
       {
         "route": "settings/lyrics",
         "icon": "Play",
         "color": "#F25C82"
-      }
-    ]
-  },
-  {
-    "id": "content",
-    "title": "内容与个人",
-    "entries": [
-      {
-        "route": "settings/feeds",
-        "icon": "Home",
-        "color": "#FF5D73"
-      },
-      {
-        "route": "settings/mine",
-        "icon": "ContactsCircle",
-        "color": "#AF65D9"
       }
     ]
   },

@@ -1055,6 +1055,9 @@ class KugouCloudApi(
             albumId = obj.numAny("album_id", "AlbumID", "albumid", "req_albumid", "ori_album_id")
                 ?: obj.nestedNum("album_info", "id")
                 ?: obj.nestedNum("albuminfo", "id"),
+            privilege = obj.numAny("privilege", "Privilege", "128Privilege")?.toIntOrNull() ?: 0,
+            payType = obj.numAny("pay_type", "PayType", "HQPayType")?.toIntOrNull() ?: 0,
+            artistId = obj.artistId(),
             durationMs = obj.durationMs(),
             coverUrl = secureImageUrl(
                 obj.strAny(
@@ -1203,6 +1206,33 @@ class KugouCloudApi(
                     ?: singerObj.str("SingerName")
             }.filter { it.isNotBlank() }
             if (names.isNotEmpty()) return names.joinToString("、")
+        }
+        return null
+    }
+
+    private fun JsonValue.ObjectValue.artistId(): String? {
+        strAny("author_id", "authorid", "singerid", "singer_id")
+            ?.takeIf { it.isNotBlank() && it != "0" }
+            ?.let { return it }
+        for (container in NESTED_SONG_CONTAINERS) {
+            val nested = get(container) as? JsonValue.ObjectValue ?: continue
+            nested.strAny("author_id", "authorid", "singerid", "singer_id")
+                ?.takeIf { it.isNotBlank() && it != "0" }
+                ?.let { return it }
+        }
+        for (arrayName in listOf("SingerId", "singerid", "Singers", "singers", "authors", "singerinfo", "SingerInfos")) {
+            val values = get(arrayName) as? JsonValue.ArrayValue ?: continue
+            for (value in values.values()) {
+                when (value) {
+                    is JsonValue.NumberValue ->
+                        if (value.value > 0.0 && value.value % 1.0 == 0.0) return value.value.toLong().toString()
+                    is JsonValue.StringValue ->
+                        value.value().takeIf { it.isNotBlank() && it != "0" }?.let { return it }
+                    is JsonValue.ObjectValue ->
+                        value.numAny("id", "author_id", "authorid", "singerid", "singer_id")?.let { return it }
+                    else -> Unit
+                }
+            }
         }
         return null
     }

@@ -763,6 +763,37 @@ class NeteaseCloudApi(
         return mutation(path, "\"id\":${jsonString(playlistId)}", credential)
     }
 
+    /** Add a single song to one of the signed-in account's netease playlists. */
+    internal fun addTrackToPlaylist(
+        credential: NeteaseCredential,
+        playlistId: String,
+        trackId: String
+    ): NeteaseCloudResult<Unit> {
+        val pid = playlistId.trim()
+        val tid = trackId.trim()
+        if (pid.isBlank()) return NeteaseCloudResult.Failure("歌单 ID 为空")
+        if (tid.isBlank()) return NeteaseCloudResult.Failure("歌曲 ID 为空")
+        val fields = "\"op\":\"add\",\"pid\":${jsonString(pid)}," +
+            "\"trackIds\":${jsonString("[$tid]")},\"imme\":\"true\""
+        return mutation("playlist/manipulate/tracks", fields, credential)
+    }
+
+    /** Remove one or more songs from a netease playlist owned by the signed-in account. */
+    internal fun removeTracksFromPlaylist(
+        credential: NeteaseCredential,
+        playlistId: String,
+        trackIds: List<String>
+    ): NeteaseCloudResult<Unit> {
+        val pid = playlistId.trim()
+        val ids = trackIds.map(String::trim).filter(String::isNotBlank).distinct()
+        if (pid.isBlank()) return NeteaseCloudResult.Failure("歌单 ID 为空")
+        if (ids.isEmpty()) return NeteaseCloudResult.Failure("没有可删除的歌曲")
+        val array = ids.joinToString(",", "[", "]") { jsonString(it) }
+        val fields = "\"op\":\"del\",\"pid\":${jsonString(pid)}," +
+            "\"trackIds\":${jsonString(array)}"
+        return mutation("playlist/manipulate/tracks", fields, credential)
+    }
+
     internal fun setAlbumSubscribed(
         credential: NeteaseCredential,
         albumId: String,
@@ -1152,6 +1183,10 @@ class NeteaseCloudApi(
         val album = obj.str("album")
             ?: obj.str("albumName")
             ?: ""
+        val artistId = (obj.arr("ar") ?: obj.arr("artists"))
+            ?.values()
+            ?.firstOrNull()
+            ?.let { (it as? JsonValue.ObjectValue)?.id("id") }
         return NeteaseTrack(
             id = id,
             title = title,
@@ -1162,7 +1197,8 @@ class NeteaseCloudApi(
                 obj.str("cover") ?: obj.str("albumPic") ?: obj.str("picUrl")
             ),
             fee = obj.int("fee") ?: 0,
-            albumId = obj.id("albumId")
+            albumId = obj.id("albumId"),
+            artistId = artistId
         )
     }
 

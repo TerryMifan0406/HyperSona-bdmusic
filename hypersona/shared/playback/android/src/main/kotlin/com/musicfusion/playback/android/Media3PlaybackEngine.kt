@@ -156,9 +156,13 @@ class Media3PlaybackEngine(private val context: Context) : PlaybackEngine {
                     PlaybackErrorKind.SOURCE_UNSUPPORTED
                 )
         }
-        setState(PlaybackState.PREPARING)
         return@onMain try {
-            player.setMediaItem(MediaItem.fromUri(uri))
+            // 切歌/重试前先暂停，清掉上一首的 playWhenReady 与可能残留的音频焦点抑制状态；
+            // 再显式重置新 MediaItem 并 seekTo(0)，避免新歌沿用上一首的播放位置。
+            player.pause()
+            player.setMediaItem(MediaItem.fromUri(uri), true)
+            player.seekTo(0)
+            setState(PlaybackState.PREPARING)
             player.prepare()
             PlaybackResult.Success(Unit)
         } catch (_: Exception) {
@@ -182,7 +186,7 @@ class Media3PlaybackEngine(private val context: Context) : PlaybackEngine {
 
     override fun pause(): PlaybackResult<Unit> = onMain {
         guardReleased() ?: run {
-            if (currentState != PlaybackState.PLAYING && currentState != PlaybackState.BUFFERING) {
+            if (!hasPreparedMedia()) {
                 failure(SafeCode.INPUT_INVALID, PlaybackErrorKind.INVALID_STATE)
             } else {
                 player.pause()

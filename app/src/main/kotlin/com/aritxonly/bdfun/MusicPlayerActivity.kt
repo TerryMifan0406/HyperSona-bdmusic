@@ -1,6 +1,7 @@
 package com.aritxonly.bdfun
 
 import android.os.Bundle
+import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
@@ -62,8 +63,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
@@ -102,17 +105,24 @@ import com.musicfusion.ui.teak.TeakLightColors
 import com.musicfusion.ui.teak.TeakMd3LyricsView
 import com.musicfusion.ui.teak.Md3LyricStyle
 import com.aritxonly.bdfun.setSessionContent as setContent
+import com.aritxonly.bdfun.ui.MusicAddToPlaylistSheet
 import com.aritxonly.bdfun.ui.TeakBareTheme
 import com.aritxonly.bdfun.ui.rememberOneTakeAnchor
 import com.aritxonly.teakui.icons.AppGlyph
 import com.aritxonly.teakui.icons.AdaptiveTeakUIIcons.Companion.current as teakIcons
 import com.aritxonly.teakui.icons.lucide.Shuffle
+import com.aritxonly.teakui.icons.lucide.Repeat
+import com.aritxonly.teakui.icons.lucide.Repeat1
 import com.aritxonly.teakui.icons.lucide.Heart
 import com.aritxonly.teakui.icons.lucide.HeartFilled
 import com.aritxonly.teakui.icons.lucide.ChevronDown
 import com.aritxonly.teakui.TeakMenuItem
+import com.aritxonly.teakui.modal.TeakActionSheet
+import com.aritxonly.teakui.material.LocalTeakBackdrop
 import com.aritxonly.teakui.material.TeakGlassButton
 import com.aritxonly.teakui.material.TeakGlassSurface
+import com.aritxonly.teakui.chrome.TeakRootLayerPage
+import com.aritxonly.teakui.chrome.teakPageCapture
 import com.aritxonly.teakui.navigation.TeakFloatingTabBarDefaults
 import com.aritxonly.teakui.navigation.TeakMorphMenuAnchor
 import com.aritxonly.teakui.navigation.TeakMorphMenuHost
@@ -121,6 +131,8 @@ import com.aritxonly.teakui.icons.lucide.CirclePause
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.ButtonDefaults as MiuixButtonDefaults
+import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 class MusicPlayerActivity : VendorTransitionActivity() {
@@ -143,9 +155,36 @@ private fun MusicPlayerContent(onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val playback by MusicPlayback.state.collectAsState()
     val current = playback.current
+    val isLocal = current?.isLocal == true
+    val onArtistClick: (() -> Unit)? = if (current != null && !isLocal && current.track.artist.isNotBlank()) {
+        {
+            context.startActivity(
+                MusicArtistActivity.artistIntent(
+                    context,
+                    current.provider,
+                    current.track.artistId,
+                    current.track.artist,
+                ),
+            )
+        }
+    } else null
     var currentTrackLiked by remember(current?.provider, current?.track?.id) { mutableStateOf(false) }
     var favoriteBusy by remember(current?.provider, current?.track?.id) { mutableStateOf(false) }
     var activePanel by remember { mutableStateOf("player") }
+    val openLyricsSettings: () -> Unit = {
+        context.startActivity(Intent(context, LyricsSettingsActivity::class.java))
+    }
+    var addToPlaylistTarget by remember { mutableStateOf<Pair<HyperSonaProvider, HyperSonaTrack>?>(null) }
+    var showSleepTimerSheet by remember { mutableStateOf(false) }
+    val cycleRepeatWithHint: () -> Unit = {
+        MusicPlayback.cycleRepeat()
+        val hint = when (MusicPlayback.state.value.repeatMode) {
+            1 -> "列表循环"
+            2 -> "单曲循环"
+            else -> "顺序播放"
+        }
+        android.widget.Toast.makeText(context, hint, android.widget.Toast.LENGTH_SHORT).show()
+    }
     val qualityMenu = remember { TeakMorphMenuState() }
     LaunchedEffect(widePlayer) {
         if (widePlayer && activePanel == "lyrics") activePanel = "player"
@@ -153,7 +192,7 @@ private fun MusicPlayerContent(onBack: () -> Unit) {
 
     LaunchedEffect(current?.provider, current?.track?.id) {
         currentTrackLiked = false
-        if (current != null) {
+        if (current != null && !current.isLocal) {
             val backend = HyperSonaAuthBackend.get(context.applicationContext)
             val liked = runCatching {
                 backend.homePlaylist(current.provider, com.aritxonly.bdfun.account.DynamicPlaylistKind.LIKED_SONGS)
@@ -181,7 +220,7 @@ private fun MusicPlayerContent(onBack: () -> Unit) {
         if (activePanel != "player") activePanel = "player" else onBack()
     }
 
-    val qualityUi = current?.let { item ->
+    val qualityUi = current?.takeIf { it.isLocal != true }?.let { item ->
         MusicQualityUiState(
             provider = item.provider,
             quality = playback.quality,
@@ -200,7 +239,7 @@ private fun MusicPlayerContent(onBack: () -> Unit) {
     }
     val onFavoriteClick: () -> Unit = {
         val item = current
-        if (item != null && !favoriteBusy) {
+        if (item != null && !item.isLocal && !favoriteBusy) {
             favoriteBusy = true
             val liked = !currentTrackLiked
             scope.launch {
@@ -222,7 +261,13 @@ private fun MusicPlayerContent(onBack: () -> Unit) {
     )
     val chromeColor = lerp(colors.onBackground, Color.White, lyricsScrim)
     val chromeSecondary = lerp(colors.onBackgroundVariant, Color.White.copy(alpha = 0.85f), lyricsScrim)
-    Box(Modifier.fillMaxSize().background(colors.background)) {
+    val backgroundColor = colors.background
+    val backdrop = rememberLayerBackdrop {
+        drawRect(backgroundColor)
+        drawContent()
+    }
+    CompositionLocalProvider(LocalTeakBackdrop provides backdrop) {
+            Box(Modifier.fillMaxSize().background(backgroundColor)) {
         current?.track?.coverUrl?.let { cover ->
             AsyncImage(
                 model = cover,
@@ -257,6 +302,8 @@ private fun MusicPlayerContent(onBack: () -> Unit) {
                 ),
             )
         }
+                CompositionLocalProvider(LocalTeakBackdrop provides null) {
+                Box(Modifier.fillMaxSize().layerBackdrop(backdrop)) {
         Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = if (widePlayer) 24.dp else 20.dp)) {
             Row(Modifier.fillMaxWidth().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
                 PlayerIcon(teakIcons.ChevronBackward, "返回", {
@@ -266,10 +313,20 @@ private fun MusicPlayerContent(onBack: () -> Unit) {
                 Text(when (activePanel) { "lyrics" -> "歌词"; "queue" -> "播放队列"; "comments" -> "歌曲评论"; else -> "正在播放" }, color = chromeSecondary, fontSize = 13.sp)
                 Spacer(Modifier.weight(1f))
                 if (!widePlayer) {
-                    PlayerIcon(teakIcons.Messages, "歌词", { activePanel = if (activePanel == "lyrics") "player" else "lyrics" }, tint = chromeColor)
+                    LyricsPlayerIcon("歌词", { activePanel = if (activePanel == "lyrics") "player" else "lyrics" }, tint = chromeColor)
                 }
-                PlayerIcon(teakIcons.Messages, "歌曲评论", { activePanel = if (activePanel == "comments") "player" else "comments" }, tint = chromeColor)
+                if (!isLocal) {
+                    PlayerIcon(teakIcons.Messages, "歌曲评论", { activePanel = if (activePanel == "comments") "player" else "comments" }, tint = chromeColor)
+                }
                 PlayerIcon(teakIcons.Playlist, "播放队列", { activePanel = if (activePanel == "queue") "player" else "queue" }, tint = chromeColor)
+                if (!isLocal && current != null) {
+                    PlayerIcon(
+                        teakIcons.More,
+                        "更多",
+                        { addToPlaylistTarget = current.provider to current.track },
+                        tint = chromeColor,
+                    )
+                }
             }
             AnimatedContent(
                 targetState = activePanel,
@@ -287,9 +344,10 @@ private fun MusicPlayerContent(onBack: () -> Unit) {
                         positionMs = playback.positionMs,
                         playing = playback.playing,
                         track = current?.track,
-                        onOpenQueue = { activePanel = "queue" },
+                        onOpenSettings = openLyricsSettings,
+                        onArtistClick = onArtistClick,
                     )
-                    "comments" -> MusicCommentsContent(current?.provider, current?.track)
+                    "comments" -> MusicCommentsContent(current?.provider, current?.track, local = isLocal)
                     "queue" -> MusicQueueContent(playback.queue, playback.index) { index ->
                         MusicPlayback.playIndex(index)
                         activePanel = "player"
@@ -315,9 +373,13 @@ private fun MusicPlayerContent(onBack: () -> Unit) {
                                 onFavorite = onFavoriteClick,
                                 onSeek = MusicPlayback::seek,
                                 onShuffle = MusicPlayback::toggleShuffle,
-                                onRepeat = MusicPlayback::cycleRepeat,
+                                onRepeat = cycleRepeatWithHint,
+                                sleepTimerRemainingMs = playback.sleepTimerRemainingMs,
+                                onSleepTimer = { showSleepTimerSheet = true },
                                 modifier = Modifier.weight(1f).fillMaxHeight(),
                                 widePane = true,
+                                showFavorite = !isLocal,
+                                onArtistClick = onArtistClick,
                             )
                             LyricsContent(
                                 payload = playback.lyrics,
@@ -325,9 +387,10 @@ private fun MusicPlayerContent(onBack: () -> Unit) {
                                 positionMs = playback.positionMs,
                                 playing = playback.playing,
                                 track = current?.track,
-                                onOpenQueue = { activePanel = "queue" },
+                                onOpenSettings = openLyricsSettings,
                                 showHeader = false,
                                 modifier = Modifier.weight(2f).fillMaxHeight().padding(start = 8.dp),
+                                onArtistClick = onArtistClick,
                             )
                         }
                     } else {
@@ -347,30 +410,49 @@ private fun MusicPlayerContent(onBack: () -> Unit) {
                             onFavorite = onFavoriteClick,
                             onSeek = MusicPlayback::seek,
                             onShuffle = MusicPlayback::toggleShuffle,
-                            onRepeat = MusicPlayback::cycleRepeat,
+                            onRepeat = cycleRepeatWithHint,
+                            sleepTimerRemainingMs = playback.sleepTimerRemainingMs,
+                            onSleepTimer = { showSleepTimerSheet = true },
+                            showFavorite = !isLocal,
+                            onArtistClick = onArtistClick,
                         )
                     }
                 }
             }
         }
+                }
+                }
         if (qualityUi != null) MusicQualityMenuHost(qualityUi)
+        MusicAddToPlaylistSheet(
+            visible = addToPlaylistTarget != null,
+            provider = addToPlaylistTarget?.first,
+            track = addToPlaylistTarget?.second,
+            onDismiss = { addToPlaylistTarget = null },
+        )
+        SleepTimerSheet(
+            visible = showSleepTimerSheet,
+            remainingMs = playback.sleepTimerRemainingMs,
+            onDismiss = { showSleepTimerSheet = false },
+        )
+            }
+        }
     }
-}
 
 @Composable
 private fun MusicCommentsContent(
     provider: com.aritxonly.bdfun.account.HyperSonaProvider?,
     track: com.aritxonly.bdfun.account.HyperSonaTrack?,
+    local: Boolean = false,
 ) {
     val context = LocalContext.current
     val colors = MiuixTheme.colorScheme
-    var comments by remember(provider, track?.id) { mutableStateOf<List<HyperSonaComment>?>(null) }
-    var loading by remember(provider, track?.id) { mutableStateOf(provider != null && track != null) }
+    var comments by remember(provider, track?.id, local) { mutableStateOf<List<HyperSonaComment>?>(null) }
+    var loading by remember(provider, track?.id, local) { mutableStateOf(!local && provider != null && track != null) }
 
-    LaunchedEffect(provider, track?.id) {
+    LaunchedEffect(provider, track?.id, local) {
         comments = null
-        loading = provider != null && track != null
-        if (provider != null && track != null) {
+        loading = !local && provider != null && track != null
+        if (!local && provider != null && track != null) {
             comments = runCatching {
                 HyperSonaAuthBackend.get(context.applicationContext).comments(provider, track)?.comments
             }.getOrNull()
@@ -381,6 +463,9 @@ private fun MusicCommentsContent(
     when {
         track == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text("还没有播放中的歌曲", color = colors.onBackgroundVariant)
+        }
+        local -> Box(Modifier.fillMaxSize().padding(horizontal = 28.dp), contentAlignment = Alignment.Center) {
+            Text("本地歌曲暂无评论", color = colors.onBackgroundVariant)
         }
         loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text("正在读取歌曲评论…", color = colors.onBackgroundVariant)
@@ -600,8 +685,12 @@ private fun PlayerMainContent(
     qualityUi: MusicQualityUiState?,
     onFavorite: () -> Unit,
     onSeek: (Long) -> Unit, onShuffle: () -> Unit, onRepeat: () -> Unit,
+    sleepTimerRemainingMs: Long,
+    onSleepTimer: () -> Unit,
     modifier: Modifier = Modifier,
     widePane: Boolean = false,
+    showFavorite: Boolean = true,
+    onArtistClick: (() -> Unit)? = null,
 ) {
     val colors = MiuixTheme.colorScheme
     val primaryText = if (widePane) Color.White else colors.onBackground
@@ -637,20 +726,51 @@ private fun PlayerMainContent(
         Row(Modifier.fillMaxWidth().padding(top = if (widePane) 10.dp else 14.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(title, color = primaryText, fontSize = if (widePane) 20.sp else 22.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(artist.ifBlank { "未知歌手" }, color = secondaryText, fontSize = 14.sp, maxLines = 1)
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .then(
+                            if (onArtistClick != null) {
+                                Modifier
+                                    .clickable(onClick = onArtistClick)
+                                    .semantics { contentDescription = "查看歌手主页" }
+                            } else Modifier,
+                        )
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        artist.ifBlank { "未知歌手" },
+                        color = if (onArtistClick != null) primaryText.copy(alpha = 0.86f) else secondaryText,
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (onArtistClick != null) {
+                        AppGlyph(
+                            teakIcons.ChevronForward,
+                            secondaryText,
+                            size = 14.dp,
+                            modifier = Modifier.padding(start = 2.dp),
+                        )
+                    }
+                }
                 if (qualityUi != null) MusicQualityChip(qualityUi)
             }
-            PlayerIcon(
-                if (isFavorite) teakIcons.HeartFilled else teakIcons.Heart,
-                when {
-                    favoriteBusy -> "正在更新收藏"
-                    isFavorite -> "取消收藏"
-                    else -> "收藏到我喜欢的音乐"
-                },
-                onClick = { if (!favoriteBusy) onFavorite() },
-                tint = if (isFavorite) Color(0xFFE53955) else secondaryText,
-                size = 48.dp,
-            )
+            if (showFavorite) {
+                PlayerIcon(
+                    if (isFavorite) teakIcons.HeartFilled else teakIcons.Heart,
+                    when {
+                        favoriteBusy -> "正在更新收藏"
+                        isFavorite -> "取消收藏"
+                        else -> "收藏到我喜欢的音乐"
+                    },
+                    onClick = { if (!favoriteBusy) onFavorite() },
+                    tint = if (isFavorite) Color(0xFFE53955) else secondaryText,
+                    size = 48.dp,
+                )
+            }
         }
         ProgressiveSeekBar(
             progress = if (duration > 0) position.toFloat() / duration.toFloat() else 0f,
@@ -659,15 +779,41 @@ private fun PlayerMainContent(
             modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
             onDarkBackdrop = widePane,
         )
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(formatTime(position), color = secondaryText, fontSize = 11.sp)
-            Text(formatTime(duration), color = secondaryText, fontSize = 11.sp)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(formatTime(position), color = secondaryText, fontSize = 11.sp, modifier = Modifier.weight(1f))
+            if (sleepTimerRemainingMs > 0L) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 8.dp)) {
+                    AppGlyph(teakIcons.Recent, if (widePane) Color.White else colors.primary, size = 12.dp)
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        "定时 ${formatSleepTimer(sleepTimerRemainingMs)}",
+                        color = if (widePane) Color.White else colors.primary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+            Text(formatTime(duration), color = secondaryText, fontSize = 11.sp, modifier = Modifier.weight(1f), textAlign = TextAlign.End)
         }
         Row(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 0.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
             PlayerIcon(teakIcons.lucide.Shuffle, if (shuffle) "关闭随机播放" else "随机播放", onShuffle,
                 tint = if (shuffle) colors.primary else secondaryText)
-            PlayerIcon(teakIcons.Refresh, when (repeatMode) { 1 -> "循环播放"; 2 -> "单曲循环"; else -> "顺序播放" }, onRepeat,
-                tint = if (repeatMode == 0) secondaryText else colors.primary)
+            PlayerIcon(
+                when (repeatMode) {
+                    1 -> teakIcons.lucide.Repeat
+                    2 -> teakIcons.lucide.Repeat1
+                    else -> teakIcons.Refresh
+                },
+                when (repeatMode) { 1 -> "循环播放"; 2 -> "单曲循环"; else -> "顺序播放" },
+                onRepeat,
+                tint = if (repeatMode == 0) secondaryText else colors.primary,
+            )
+            PlayerIcon(
+                teakIcons.Recent,
+                if (sleepTimerRemainingMs > 0L) "定时关闭，剩余 ${formatSleepTimer(sleepTimerRemainingMs)}" else "定时关闭",
+                onSleepTimer,
+                tint = if (sleepTimerRemainingMs > 0L) colors.primary else secondaryText,
+            )
         }
         Row(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
             PlayerIcon(teakIcons.ChevronBackward, "上一首", MusicPlayback::previous, size = 48.dp, tint = primaryText)
@@ -814,9 +960,10 @@ private fun LyricsContent(
     positionMs: Long,
     playing: Boolean,
     track: HyperSonaTrack?,
-    onOpenQueue: () -> Unit,
+    onOpenSettings: () -> Unit,
     showHeader: Boolean = true,
     modifier: Modifier = Modifier,
+    onArtistClick: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val prefs = remember(context) { LyricsStyleStore.prefs(context) }
@@ -845,7 +992,7 @@ private fun LyricsContent(
         outline = Color.White.copy(alpha = 0.32f),
     )
     Column(modifier.fillMaxSize()) {
-        if (showHeader && track != null) AppleMusicLyricHeader(track, onOpenQueue)
+        if (showHeader && track != null) AppleMusicLyricHeader(track, onOpenSettings, onArtistClick)
         Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
             when {
                 loading -> Text("正在读取歌词…", color = Color.White.copy(alpha = 0.86f), fontSize = 14.sp)
@@ -865,7 +1012,7 @@ private fun LyricsContent(
 }
 
 @Composable
-private fun AppleMusicLyricHeader(track: HyperSonaTrack, onOpenQueue: () -> Unit) {
+private fun AppleMusicLyricHeader(track: HyperSonaTrack, onOpenSettings: () -> Unit, onArtistClick: (() -> Unit)? = null) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -896,22 +1043,76 @@ private fun AppleMusicLyricHeader(track: HyperSonaTrack, onOpenQueue: () -> Unit
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                track.artist.ifBlank { "未知歌手" },
-                color = Color.White.copy(alpha = 0.72f),
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 3.dp),
-            )
+            Row(
+                modifier = Modifier
+                    .padding(top = 3.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .then(
+                        if (onArtistClick != null) {
+                            Modifier
+                                .clickable(onClick = onArtistClick)
+                                .semantics { contentDescription = "查看歌手主页" }
+                        } else Modifier,
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    track.artist.ifBlank { "未知歌手" },
+                    color = Color.White.copy(alpha = 0.72f),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (onArtistClick != null) {
+                    AppGlyph(
+                        teakIcons.ChevronForward,
+                        Color.White.copy(alpha = 0.62f),
+                        size = 14.dp,
+                        modifier = Modifier.padding(start = 2.dp),
+                    )
+                }
+            }
         }
         Box(
             Modifier.size(34.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.22f))
-                .clickable(onClick = onOpenQueue),
+                .clickable(onClick = onOpenSettings)
+                .semantics { contentDescription = "歌词设置" },
             contentAlignment = Alignment.Center,
         ) {
-            Icon(teakIcons.More, contentDescription = "播放队列", tint = Color.White, modifier = Modifier.size(18.dp))
+            Icon(teakIcons.More, contentDescription = "歌词设置", tint = Color.White, modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+/** 播放器专用歌词图标：左侧三行歌词文本，右侧八分音符，避免与评论气泡混淆。 */
+@Composable
+private fun LyricsPlayerIcon(label: String, onClick: () -> Unit, size: androidx.compose.ui.unit.Dp = 44.dp, tint: Color) {
+    val lineWidth = 1.75.dp
+    Box(
+        Modifier.size(size).clip(CircleShape).clickable(onClick = onClick)
+            .semantics { contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.size(22.dp)) {
+            val w = this.size.width
+            val h = this.size.height
+            val brush = tint
+            val sw = lineWidth.toPx()
+            val cap = StrokeCap.Round
+            // 歌词行
+            drawLine(brush, Offset(w * 0.14f, h * 0.28f), Offset(w * 0.54f, h * 0.28f), sw, cap)
+            drawLine(brush, Offset(w * 0.14f, h * 0.50f), Offset(w * 0.46f, h * 0.50f), sw, cap)
+            drawLine(brush, Offset(w * 0.14f, h * 0.72f), Offset(w * 0.36f, h * 0.72f), sw, cap)
+            // 八分音符：符干、符尾与符头
+            drawLine(brush, Offset(w * 0.74f, h * 0.20f), Offset(w * 0.74f, h * 0.66f), sw, cap)
+            val flag = Path().apply {
+                moveTo(w * 0.74f, h * 0.22f)
+                cubicTo(w * 0.90f, h * 0.25f, w * 0.94f, h * 0.38f, w * 0.90f, h * 0.50f)
+            }
+            drawPath(flag, brush, style = Stroke(width = sw, cap = cap))
+            drawCircle(brush, radius = w * 0.12f, center = Offset(w * 0.62f, h * 0.68f))
         }
     }
 }
@@ -923,6 +1124,101 @@ private fun PlayerIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, la
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) { AppGlyph(icon, tint, size = if (size > 52.dp) 28.dp else 22.dp) }
+}
+
+@Composable
+private fun SleepTimerSheet(visible: Boolean, remainingMs: Long, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val colors = MiuixTheme.colorScheme
+    TeakActionSheet(visible = visible, onDismiss = onDismiss, title = "定时关闭") {
+        Row(
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                .background(colors.surfaceContainer).padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AppGlyph(teakIcons.Recent, colors.primary, size = 22.dp)
+            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                Text(
+                    if (remainingMs > 0L) "将在 ${formatSleepTimer(remainingMs)} 后自动暂停播放"
+                    else "设置倒计时自动暂停播放",
+                    color = colors.onBackground,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    "后台播放或锁屏时也会按时暂停",
+                    color = colors.onBackgroundVariant,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 3.dp),
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        listOf(
+            1 to "1 分钟",
+            5 to "5 分钟",
+            15 to "15 分钟",
+            30 to "30 分钟",
+            45 to "45 分钟",
+            60 to "60 分钟",
+            90 to "90 分钟",
+            120 to "120 分钟",
+        ).forEach { (minutes, label) ->
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(colors.surfaceContainer)
+                    .clickable {
+                        MusicPlayback.setSleepTimer(minutes)
+                        onDismiss()
+                        android.widget.Toast.makeText(
+                            context,
+                            "已设置 $label 后自动暂停播放",
+                            android.widget.Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AppGlyph(teakIcons.Recent, colors.onBackgroundVariant, size = 18.dp)
+                Text(
+                    label,
+                    color = colors.onBackground,
+                    fontSize = 15.sp,
+                    modifier = Modifier.weight(1f).padding(start = 12.dp),
+                )
+                AppGlyph(teakIcons.ChevronForward, colors.onBackgroundVariant, size = 16.dp)
+            }
+        }
+        if (remainingMs > 0L) {
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                    .background(colors.primary.copy(alpha = 0.12f))
+                    .clickable {
+                        MusicPlayback.cancelSleepTimer()
+                        onDismiss()
+                        android.widget.Toast.makeText(context, "已关闭定时关闭", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                AppGlyph(teakIcons.Close, colors.primary, size = 18.dp)
+                Spacer(Modifier.width(8.dp))
+                Text("关闭定时", color = colors.primary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            }
+        }
+    }
+}
+
+private fun formatSleepTimer(remainingMs: Long): String {
+    val totalSeconds = (remainingMs.coerceAtLeast(0L) + 999L) / 1000L
+    val hours = totalSeconds / 3600
+    val minutes = (totalSeconds % 3600) / 60
+    val seconds = totalSeconds % 60
+    return if (hours > 0) "%d:%02d:%02d".format(hours, minutes, seconds)
+    else "%d:%02d".format(minutes, seconds)
 }
 
 private fun formatTime(value: Long): String {

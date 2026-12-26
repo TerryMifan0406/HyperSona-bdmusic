@@ -12,10 +12,10 @@ class HomeChannelsSettingsTest {
             val prefs = MemorySettingsPreferences(mutableMapOf())
             val settings = SettingsStateHolder.create(prefs, TestHistoryCodec, scope)
             assertEquals(HomeChannelPolicy.defaults, settings.homeChannels)
-            settings.homeChannels = setOf("cinema", "unknown")
-            assertEquals(setOf("recommend", "cinema"), prefs.values["home_channels"])
+            settings.homeChannels = setOf("playlist", "unknown")
+            assertEquals(setOf("recommend", "playlist"), prefs.values["home_channels"])
             val restored = SettingsStateHolder.create(prefs, TestHistoryCodec, scope)
-            assertEquals(setOf("recommend", "cinema"), restored.homeChannels)
+            assertEquals(setOf("recommend", "playlist"), restored.homeChannels)
             restored.homeChannels = emptySet()
             assertEquals(setOf("recommend"), restored.homeChannels)
         } finally { scope.cancel() }

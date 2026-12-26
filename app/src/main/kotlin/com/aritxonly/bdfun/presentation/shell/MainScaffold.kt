@@ -68,6 +68,8 @@ private fun MainScaffoldContent(settings: SettingsBindings, shell: MainShellStat
                 MainTabPager(tabPagerState, homeFeed, shell.feeds.session, settings, ui.dynamicRefreshTick,
                     shell.chrome.mineList,
                     homePageScrollState = shell.chrome.home,
+                    playlistPageScrollState = shell.chrome.live,
+                    localPageScrollState = shell.chrome.popular,
                     // 三种界面风格都保留首页的推荐/直播/番剧分段。
                     homeSection = ui.homeSection,
                     homeInteractive = !ui.showSearch,
@@ -122,9 +124,13 @@ private fun MainScaffoldContent(settings: SettingsBindings, shell: MainShellStat
             TeakFloatingTabBarDefaults.Height + 12.dp
         }
         val miniPlayerHorizontal = if (wideNavigation) MainWideNavigationEdgePadding else 14.dp
+        // 宽屏悬浮底栏（非经典贴边样式）把收起态播放器嵌进底栏与搜索键之间，不再额外浮在上方。
+        val embedWideMiniPlayer = wideNavigation &&
+            !com.aritxonly.teakui.theme.TeakUiStyle.current.layout.edgeNavigation
+        val miniPlayerVisible = tabPagerState.settledPage == 0 && !ui.showSearch && !shell.bottom.showBottomSearch &&
+            shell.ui.homeSection in 0..2 && musicPlayback.current != null
         AnimatedVisibility(
-            visible = tabPagerState.settledPage == 0 && !ui.showSearch && !shell.bottom.showBottomSearch &&
-                shell.ui.homeSection == 0 && musicPlayback.current != null,
+            visible = miniPlayerVisible && !embedWideMiniPlayer,
             modifier = Modifier.align(Alignment.BottomCenter)
                 .then(if (wideNavigation) Modifier else Modifier.navigationBarsPadding())
                 .padding(horizontal = miniPlayerHorizontal)

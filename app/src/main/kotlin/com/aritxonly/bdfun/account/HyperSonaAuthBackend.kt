@@ -55,7 +55,34 @@ data class HyperSonaTrack(
     val qqSongType: Int = 0,
     /** Raw QQ catalog type (Song.type) used to derive PlaylistDetailWrite songType. */
     val qqCatalogType: Int = 0,
+    /** Primary artist identifier for the track's provider; used by the artist page. */
+    val artistId: String? = null,
+    /** Provider marks this track as VIP or paid (Netease fee, Kugou payType, QQ pay_play). */
+    val isVip: Boolean = false,
 )
+
+data class HyperSonaArtist(
+    val id: String,
+    val name: String,
+    val provider: HyperSonaProvider,
+    val avatarUrl: String? = null,
+    val alias: String? = null,
+    val description: String? = null,
+    val songCount: Int? = null,
+    val albumCount: Int? = null,
+    val followers: Long? = null,
+)
+
+data class HyperSonaArtistPage(
+    val artist: HyperSonaArtist,
+    val songs: List<HyperSonaTrack>,
+    val totalSongs: Int = songs.size,
+)
+
+sealed interface HyperSonaArtistResult {
+    data class Success(val page: HyperSonaArtistPage) : HyperSonaArtistResult
+    data class Failed(val message: String) : HyperSonaArtistResult
+}
 
 data class HyperSonaLyrics(val text: String, val translation: String? = null, val romanization: String? = null)
 
@@ -95,6 +122,7 @@ private data class QqPlaybackAnswer(val url: String?, val summary: String)
 
 /** The real HyperSona account graph, backed by Android Keystore credentials. */
 class HyperSonaAuthBackend private constructor(context: Context) {
+    private val appContext = context.applicationContext
     private val transport = createPlatformHttpTransport()
     val credentialStore: CredentialStore = AndroidKeystoreCredentialStore(context.applicationContext)
 
@@ -116,15 +144,429 @@ class HyperSonaAuthBackend private constructor(context: Context) {
     )
     val neteaseAccount: NeteaseAccountGateway = neteaseService
     private val neteaseRepository = NeteaseCloudRepository(neteaseService, neteaseApi)
+    private val kugouDiscovery = com.musicfusion.platform.kugou.KugouDiscoveryRepository(
+        kugouAccount,
+        com.musicfusion.platform.kugou.KugouDiscoveryApi(transport),
+    )
 
     val qqAccount = QqMusicAccountService(credentialStore)
 
+    private fun vipTrackFilterEnabled(): Boolean = appContext
+        .getSharedPreferences("settings", Context.MODE_PRIVATE)
+        .getBoolean(com.aritxonly.bdfun.core.domain.VIP_TRACK_FILTER_PREF_KEY, false)
+
+    private fun filterVipTracks(tracks: List<HyperSonaTrack>): List<HyperSonaTrack> =
+        com.aritxonly.bdfun.core.domain.filterVipTracks(vipTrackFilterEnabled(), tracks) { it.isVip }
+
+    private fun filterVipPlaylistResult(result: DynamicPlaylistResult): DynamicPlaylistResult {
+        if (result !is DynamicPlaylistResult.Available || !vipTrackFilterEnabled()) return result
+        return DynamicPlaylistResult.Available(
+            result.playlist.copy(tracks = result.playlist.tracks.filterNot { it.isVip }),
+        )
+    }
+
+    private fun filterVipArtistResult(result: HyperSonaArtistResult): HyperSonaArtistResult {
+        if (result !is HyperSonaArtistResult.Success || !vipTrackFilterEnabled()) return result
+        return HyperSonaArtistResult.Success(
+            result.page.copy(songs = result.page.songs.filterNot { it.isVip }),
+        )
+    }
+
     /** Load a real authenticated home collection using the active provider's own cloud service. */
     suspend fun homePlaylist(provider: HyperSonaProvider, kind: DynamicPlaylistKind): DynamicPlaylistResult = withContext(Dispatchers.IO) {
-        when (provider) {
+        val result = when (provider) {
             HyperSonaProvider.NETEASE -> loadNeteaseHomePlaylist(kind)
             HyperSonaProvider.KUGOU -> loadKugouHomePlaylist(kind)
             HyperSonaProvider.QQ -> qqAccount.homePlaylist(kind)
+        }
+        filterVipPlaylistResult(result)
+    }
+
+    /** All account playlists: liked, user-created and collected lists of the active platform. */
+    suspend fun allPlaylists(provider: HyperSonaProvider): PlatformPlaylistsResult = withContext(Dispatchers.IO) {
+        when (provider) {
+            HyperSonaProvider.NETEASE -> loadNeteaseAllPlaylists()
+            HyperSonaProvider.KUGOU -> loadKugouAllPlaylists()
+            HyperSonaProvider.QQ -> qqAccount.allPlaylists()
+        }
+    }
+
+    /** Load the tracks of one playlist returned by [allPlaylists]. */
+    suspend fun platformPlaylistTracks(
+        provider: HyperSonaProvider,
+        playlistId: String,
+        listId: String? = null,
+        collectionId: String? = null,
+        title: String = "",
+    ): DynamicPlaylistResult = withContext(Dispatchers.IO) {
+        when (provider) {
+            HyperSonaProvider.NETEASE -> {
+                val state = neteaseAccount.validate()
+                if (state.state != com.musicfusion.platform.netease.NeteaseAccountState.CONNECTED) {
+                    return@withContext DynamicPlaylistResult.NotConnected
+                }
+                if (playlistId.isBlank()) return@withContext DynamicPlaylistResult.Failed("歌单 ID 无效")
+                when (val tracks = neteaseRepository.playlistTracks(playlistId)) {
+                    is com.musicfusion.platform.netease.NeteaseCloudResult.Success -> DynamicPlaylistResult.Available(
+                        DynamicPlaylist(
+                            id = "netease:playlist:$playlistId",
+                            title = title.ifBlank { "歌单" },
+                            tracks = mapNeteaseTracks(tracks.value),
+                        ),
+                    )
+                    is com.musicfusion.platform.netease.NeteaseCloudResult.Failure ->
+                        DynamicPlaylistResult.Failed(tracks.reason)
+                    is com.musicfusion.platform.netease.NeteaseCloudResult.NoCredential ->
+                        DynamicPlaylistResult.NotConnected
+                }
+            }
+            HyperSonaProvider.KUGOU -> {
+                val state = kugouAccount.validate()
+                if (state.state != com.musicfusion.platform.kugou.KugouAccountState.CONNECTED &&
+                    state.state != com.musicfusion.platform.kugou.KugouAccountState.IDENTITY_VERIFIED
+                ) return@withContext DynamicPlaylistResult.NotConnected
+                val safeListId = listId?.trim()?.takeIf { it.isNotBlank() && it != "0" }
+                val safeCollectionId = collectionId?.trim()?.takeIf { it.isNotBlank() && it != "0" }
+                val playlist = KugouCloudPlaylist(
+                    name = title.ifBlank { "歌单" },
+                    count = 0,
+                    listId = safeListId,
+                    globalCollectionId = safeCollectionId
+                        ?: playlistId.trim().takeIf { safeListId == null && it.isNotBlank() && it != "0" },
+                    coverUrl = null,
+                )
+                val all = mutableListOf<KugouCloudTrack>()
+                var page = 1
+                while (page <= 20) {
+                    when (val result = kugouRepository.playlistTracks(playlist, page, 300)) {
+                        is KugouCloudResult.Success -> {
+                            all += result.value
+                            if (result.value.size < 300) break
+                            page++
+                        }
+                        is KugouCloudResult.Failure -> return@withContext DynamicPlaylistResult.Failed(result.reason)
+                        is KugouCloudResult.NoCredential -> return@withContext DynamicPlaylistResult.NotConnected
+                    }
+                }
+                DynamicPlaylistResult.Available(
+                    DynamicPlaylist(
+                        id = "kugou:playlist:$playlistId",
+                        title = title.ifBlank { "歌单" },
+                        // Kugou's cloud playlist list returns newest-added first; reverse to the
+                        // same display order used by the home "我喜欢" shortcut.
+                        tracks = normalizeKugouTracks(all.asReversed()),
+                    ),
+                )
+            }
+            HyperSonaProvider.QQ -> filterVipPlaylistResult(qqAccount.playlistTracks(playlistId, title))
+        }
+    }
+
+    /** Add a remote track into one of the signed-in account's online playlists. */
+    suspend fun addTrackToPlaylist(
+        provider: HyperSonaProvider,
+        track: HyperSonaTrack,
+        playlist: PlatformPlaylistSummary,
+    ): AddTrackToPlaylistResult = withContext(Dispatchers.IO) {
+        when (provider) {
+            HyperSonaProvider.NETEASE -> addNeteaseTrackToPlaylist(track, playlist)
+            HyperSonaProvider.KUGOU -> addKugouTrackToPlaylist(track, playlist)
+            HyperSonaProvider.QQ -> qqAccount.addTrackToPlaylist(playlist, track)
+        }
+    }
+
+    /** Remove songs from one of the signed-in account's online playlists. */
+    suspend fun removeTracksFromPlaylist(
+        provider: HyperSonaProvider,
+        tracks: List<HyperSonaTrack>,
+        playlist: PlatformPlaylistSummary,
+    ): PlaylistTrackRemovalResult = withContext(Dispatchers.IO) {
+        if (tracks.isEmpty()) return@withContext PlaylistTrackRemovalResult()
+        when (provider) {
+            HyperSonaProvider.NETEASE -> removeNeteaseTracksFromPlaylist(tracks, playlist)
+            HyperSonaProvider.KUGOU -> removeKugouTracksFromPlaylist(tracks, playlist)
+            HyperSonaProvider.QQ -> removeQqTracksFromPlaylist(tracks, playlist)
+        }
+    }
+
+    private suspend fun addNeteaseTrackToPlaylist(
+        track: HyperSonaTrack,
+        playlist: PlatformPlaylistSummary,
+    ): AddTrackToPlaylistResult {
+        val state = neteaseAccount.validate()
+        if (state.state != com.musicfusion.platform.netease.NeteaseAccountState.CONNECTED) {
+            return AddTrackToPlaylistResult.NotConnected
+        }
+        val playlistId = playlist.id.trim()
+        val trackId = track.id.trim()
+        if (playlistId.isBlank()) return AddTrackToPlaylistResult.Failed("歌单 ID 无效")
+        if (trackId.isBlank()) return AddTrackToPlaylistResult.Failed("歌曲 ID 无效")
+        return when (val result = neteaseRepository.addTrackToPlaylist(playlistId, trackId)) {
+            is com.musicfusion.platform.netease.NeteaseCloudResult.Success -> AddTrackToPlaylistResult.Success
+            is com.musicfusion.platform.netease.NeteaseCloudResult.Failure ->
+                AddTrackToPlaylistResult.Failed(result.reason)
+            is com.musicfusion.platform.netease.NeteaseCloudResult.NoCredential ->
+                AddTrackToPlaylistResult.NotConnected
+        }
+    }
+
+    private suspend fun addKugouTrackToPlaylist(
+        track: HyperSonaTrack,
+        playlist: PlatformPlaylistSummary,
+    ): AddTrackToPlaylistResult {
+        val state = kugouAccount.validate()
+        if (state.state != com.musicfusion.platform.kugou.KugouAccountState.CONNECTED &&
+            state.state != com.musicfusion.platform.kugou.KugouAccountState.IDENTITY_VERIFIED
+        ) return AddTrackToPlaylistResult.NotConnected
+        val hash = track.playbackId?.takeIf(String::isNotBlank)
+            ?: track.id.takeIf(String::isNotBlank)
+            ?: return AddTrackToPlaylistResult.Failed("歌曲缺少酷狗标识，无法收藏")
+        val known = (kugouRepository.playlists() as? KugouCloudResult.Success)?.value.orEmpty()
+        val target = known.firstOrNull { candidate ->
+            (!playlist.listId.isNullOrBlank() && candidate.listId == playlist.listId) ||
+                (!playlist.collectionId.isNullOrBlank() && candidate.globalCollectionId == playlist.collectionId)
+        } ?: KugouCloudPlaylist(
+            name = playlist.title.ifBlank { "歌单" },
+            count = playlist.trackCount,
+            listId = playlist.listId,
+            globalCollectionId = playlist.collectionId,
+            coverUrl = playlist.coverUrl,
+            isDefaultFavorite = playlist.category == PlatformPlaylistCategory.LIKED,
+        )
+        if (target.listId.isNullOrBlank() || target.listId == "0") {
+            return AddTrackToPlaylistResult.Failed("该酷狗歌单不支持直接收藏歌曲")
+        }
+        val cloudTrack = KugouCloudTrack(
+            title = track.title,
+            artist = track.artist,
+            hash = hash,
+            albumAudioId = track.kugouAlbumAudioId,
+            album = track.album,
+            albumId = track.kugouAlbumId,
+            durationMs = track.durationMs,
+            coverUrl = track.coverUrl,
+        )
+        return when (val result = kugouRepository.addTrackToPlaylist(target, cloudTrack)) {
+            is KugouCloudResult.Success -> AddTrackToPlaylistResult.Success
+            is KugouCloudResult.NoCredential -> AddTrackToPlaylistResult.NotConnected
+            is KugouCloudResult.Failure -> AddTrackToPlaylistResult.Failed(result.reason)
+        }
+    }
+
+    private suspend fun removeNeteaseTracksFromPlaylist(
+        tracks: List<HyperSonaTrack>,
+        playlist: PlatformPlaylistSummary,
+    ): PlaylistTrackRemovalResult {
+        val state = neteaseAccount.validate()
+        if (state.state != com.musicfusion.platform.netease.NeteaseAccountState.CONNECTED) {
+            return PlaylistTrackRemovalResult(notConnected = true, errorMessage = "网易云登录态已失效")
+        }
+        val playlistId = playlist.id.trim()
+        val ids = tracks.map { it.id.trim() }.filter(String::isNotBlank).distinct()
+        if (playlistId.isBlank()) return PlaylistTrackRemovalResult(errorMessage = "歌单 ID 无效")
+        if (ids.isEmpty()) return PlaylistTrackRemovalResult(errorMessage = "歌曲 ID 无效")
+        return when (val result = neteaseRepository.removeTracksFromPlaylist(playlistId, ids)) {
+            is com.musicfusion.platform.netease.NeteaseCloudResult.Success ->
+                PlaylistTrackRemovalResult(removedIds = ids.toSet())
+            is com.musicfusion.platform.netease.NeteaseCloudResult.Failure ->
+                PlaylistTrackRemovalResult(errorMessage = result.reason)
+            is com.musicfusion.platform.netease.NeteaseCloudResult.NoCredential ->
+                PlaylistTrackRemovalResult(notConnected = true, errorMessage = "网易云登录态已失效")
+        }
+    }
+
+    private suspend fun removeKugouTracksFromPlaylist(
+        tracks: List<HyperSonaTrack>,
+        playlist: PlatformPlaylistSummary,
+    ): PlaylistTrackRemovalResult {
+        val state = kugouAccount.validate()
+        if (state.state != com.musicfusion.platform.kugou.KugouAccountState.CONNECTED &&
+            state.state != com.musicfusion.platform.kugou.KugouAccountState.IDENTITY_VERIFIED
+        ) return PlaylistTrackRemovalResult(notConnected = true, errorMessage = "酷狗登录态已失效")
+        val known = (kugouRepository.playlists() as? KugouCloudResult.Success)?.value.orEmpty()
+        val target = known.firstOrNull { candidate ->
+            (!playlist.listId.isNullOrBlank() && candidate.listId == playlist.listId) ||
+                (!playlist.collectionId.isNullOrBlank() && candidate.globalCollectionId == playlist.collectionId)
+        } ?: KugouCloudPlaylist(
+            name = playlist.title.ifBlank { "歌单" },
+            count = playlist.trackCount,
+            listId = playlist.listId,
+            globalCollectionId = playlist.collectionId,
+            coverUrl = playlist.coverUrl,
+            isDefaultFavorite = playlist.category == PlatformPlaylistCategory.LIKED,
+        )
+        if (target.listId.isNullOrBlank() || target.listId == "0") {
+            return PlaylistTrackRemovalResult(errorMessage = "该酷狗歌单不支持直接删除歌曲")
+        }
+        val removed = mutableSetOf<String>()
+        var current = target
+        var error: String? = null
+        for (track in tracks) {
+            val hash = track.playbackId?.takeIf(String::isNotBlank)
+                ?: track.id.takeIf(String::isNotBlank)
+            if (hash == null) {
+                error = "歌曲缺少酷狗标识，无法删除"
+                break
+            }
+            when (val result = kugouRepository.removeTrackFromPlaylist(current, hash)) {
+                is KugouCloudResult.Success -> {
+                    removed += track.id
+                    current = KugouCloudPlaylist(
+                        name = current.name,
+                        count = (current.count - 1).coerceAtLeast(0),
+                        listId = current.listId,
+                        globalCollectionId = current.globalCollectionId,
+                        coverUrl = current.coverUrl,
+                        isDefaultFavorite = current.isDefaultFavorite,
+                    )
+                }
+                is KugouCloudResult.NoCredential -> return PlaylistTrackRemovalResult(
+                    removedIds = removed,
+                    notConnected = true,
+                    errorMessage = "酷狗登录态已失效",
+                )
+                is KugouCloudResult.Failure -> {
+                    error = result.reason
+                    break
+                }
+            }
+        }
+        return PlaylistTrackRemovalResult(removedIds = removed, errorMessage = error)
+    }
+
+    private suspend fun removeQqTracksFromPlaylist(
+        tracks: List<HyperSonaTrack>,
+        playlist: PlatformPlaylistSummary,
+    ): PlaylistTrackRemovalResult {
+        val removed = mutableSetOf<String>()
+        var error: String? = null
+        for (track in tracks) {
+            when (val result = qqAccount.removeTrackFromPlaylist(playlist, track)) {
+                AddTrackToPlaylistResult.Success -> removed += track.id
+                AddTrackToPlaylistResult.NotConnected -> return PlaylistTrackRemovalResult(
+                    removedIds = removed,
+                    notConnected = true,
+                    errorMessage = "QQ 音乐登录态已失效",
+                )
+                is AddTrackToPlaylistResult.Failed -> {
+                    error = result.message
+                    break
+                }
+            }
+        }
+        return PlaylistTrackRemovalResult(removedIds = removed, errorMessage = error)
+    }
+
+    private suspend fun loadNeteaseAllPlaylists(): PlatformPlaylistsResult {
+        val state = neteaseAccount.validate()
+        if (state.state != com.musicfusion.platform.netease.NeteaseAccountState.CONNECTED) {
+            return PlatformPlaylistsResult.NotConnected
+        }
+        val ownUserId = (neteaseRepository.profile() as? com.musicfusion.platform.netease.NeteaseCloudResult.Success)?.value?.userId
+        val result = mutableListOf<PlatformPlaylistSummary>()
+        var pageNumber = 1
+        while (pageNumber <= 10) {
+            when (val page = neteaseRepository.playlistPage(pageNumber, 100)) {
+                is com.musicfusion.platform.netease.NeteaseCloudResult.Success -> {
+                    val items = page.value.items
+                    items.forEach { playlist ->
+                        val category = when {
+                            playlist.isLiked -> PlatformPlaylistCategory.LIKED
+                            playlist.subscribed == true -> PlatformPlaylistCategory.COLLECTED
+                            ownUserId != null && playlist.creatorUserId == ownUserId -> PlatformPlaylistCategory.CREATED
+                            playlist.subscribed == false -> PlatformPlaylistCategory.CREATED
+                            else -> PlatformPlaylistCategory.OTHER
+                        }
+                        result += PlatformPlaylistSummary(
+                            id = playlist.id,
+                            title = playlist.name.ifBlank { "未命名歌单" },
+                            coverUrl = playlist.coverUrl,
+                            trackCount = playlist.count,
+                            category = category,
+                        )
+                    }
+                    if (items.isEmpty() || items.size < 100) break
+                    pageNumber++
+                }
+                is com.musicfusion.platform.netease.NeteaseCloudResult.Failure ->
+                    return PlatformPlaylistsResult.Failed(page.reason)
+                is com.musicfusion.platform.netease.NeteaseCloudResult.NoCredential ->
+                    return PlatformPlaylistsResult.NotConnected
+            }
+        }
+        return PlatformPlaylistsResult.Available(result.distinctBy { it.id })
+    }
+
+    private suspend fun loadKugouAllPlaylists(): PlatformPlaylistsResult {
+        val state = kugouAccount.validate()
+        if (state.state != com.musicfusion.platform.kugou.KugouAccountState.CONNECTED &&
+            state.state != com.musicfusion.platform.kugou.KugouAccountState.IDENTITY_VERIFIED
+        ) return PlatformPlaylistsResult.NotConnected
+        val result = mutableListOf<PlatformPlaylistSummary>()
+        var page = 1
+        while (page <= 10) {
+            when (val pageResult = kugouRepository.playlistPage(page, 100)) {
+                is KugouCloudResult.Success -> {
+                    val items = pageResult.value.items
+                    items.forEach { playlist ->
+                        val listId = playlist.listId?.trim()?.takeIf { it.isNotBlank() && it != "0" }
+                        val collectionId = playlist.globalCollectionId?.trim()?.takeIf { it.isNotBlank() && it != "0" }
+                        val id = listId ?: collectionId ?: "kugou:${result.size}:${playlist.name}"
+                        result += PlatformPlaylistSummary(
+                            id = id,
+                            title = playlist.name.ifBlank { "未命名歌单" },
+                            coverUrl = normalizeKugouCover(playlist.coverUrl),
+                            trackCount = playlist.count,
+                            category = when {
+                                playlist.isFavoritePlaylist() -> PlatformPlaylistCategory.LIKED
+                                listId != null -> PlatformPlaylistCategory.CREATED
+                                collectionId != null -> PlatformPlaylistCategory.COLLECTED
+                                else -> PlatformPlaylistCategory.OTHER
+                            },
+                            listId = listId,
+                            collectionId = collectionId,
+                        )
+                    }
+                    if (items.isEmpty() || items.size < 100) break
+                    page++
+                }
+                is KugouCloudResult.Failure -> return PlatformPlaylistsResult.Failed(pageResult.reason)
+                is KugouCloudResult.NoCredential -> return PlatformPlaylistsResult.NotConnected
+            }
+        }
+        return PlatformPlaylistsResult.Available(result.distinctBy { it.id })
+    }
+
+    private fun mapNeteaseTracks(tracks: List<com.musicfusion.platform.netease.NeteaseTrack>): List<HyperSonaTrack> =
+        tracks.map {
+            HyperSonaTrack(
+                it.id, it.title, it.artist, it.album, it.durationMs, it.coverUrl,
+                artistId = it.artistId,
+                isVip = it.fee > 0,
+            )
+        }.let(::filterVipTracks)
+
+    private fun normalizeKugouTracks(orderedTracks: List<KugouCloudTrack>): List<HyperSonaTrack> {
+        val normalized = orderedTracks.map {
+            HyperSonaTrack(
+                it.songId.orEmpty().ifBlank { it.hash.orEmpty() },
+                it.title,
+                it.artist,
+                it.album,
+                it.durationMs,
+                normalizeKugouCover(it.coverUrl),
+                it.hash,
+                it.albumId,
+                it.albumAudioId,
+                artistId = it.artistId,
+                isVip = it.payType > 0,
+            )
+        }
+        val filterVip = vipTrackFilterEnabled()
+        return normalized.mapIndexedNotNull { index, mapped ->
+            if (filterVip && mapped.isVip) return@mapIndexedNotNull null
+            if (!mapped.coverUrl.isNullOrBlank()) mapped
+            else orderedTracks.getOrNull(index)?.let(::fetchKugouCover)?.let { mapped.copy(coverUrl = it) } ?: mapped
         }
     }
 
@@ -167,7 +609,7 @@ class HyperSonaAuthBackend private constructor(context: Context) {
         }
         return DynamicPlaylistResult.Available(DynamicPlaylist(
             id = "netease:${kind.name.lowercase()}", title = title,
-            tracks = tracks.map { HyperSonaTrack(it.id, it.title, it.artist, it.album, it.durationMs, it.coverUrl) },
+            tracks = mapNeteaseTracks(tracks),
         ))
     }
 
@@ -196,26 +638,9 @@ class HyperSonaAuthBackend private constructor(context: Context) {
                 return DynamicPlaylistResult.NotImplemented
         }
         val orderedTracks = if (kind == DynamicPlaylistKind.LIKED_SONGS) tracks.asReversed() else tracks
-        val normalizedTracks = orderedTracks.map {
-            HyperSonaTrack(
-                it.songId.orEmpty().ifBlank { it.hash.orEmpty() },
-                it.title,
-                it.artist,
-                it.album,
-                it.durationMs,
-                normalizeKugouCover(it.coverUrl),
-                it.hash,
-                it.albumId,
-                it.albumAudioId,
-            )
-        }
-        val resolvedTracks = normalizedTracks.mapIndexed { index, mapped ->
-            if (!mapped.coverUrl.isNullOrBlank()) mapped
-            else orderedTracks.getOrNull(index)?.let(::fetchKugouCover)?.let { mapped.copy(coverUrl = it) } ?: mapped
-        }
         return DynamicPlaylistResult.Available(DynamicPlaylist(
             id = "kugou:${kind.name.lowercase()}", title = title,
-            tracks = resolvedTracks,
+            tracks = normalizeKugouTracks(orderedTracks),
         ))
     }
 
@@ -268,10 +693,8 @@ class HyperSonaAuthBackend private constructor(context: Context) {
         if (query.isBlank()) return@withContext emptyList()
         when (provider) {
             HyperSonaProvider.NETEASE -> {
-                when (val result = neteaseRepository.searchSongs(query, 1, 20)) {
-                    is com.musicfusion.platform.netease.NeteaseCloudResult.Success -> result.value.map {
-                        HyperSonaTrack(it.id, it.title, it.artist, it.album, it.durationMs, it.coverUrl)
-                    }
+                when (val result = neteaseRepository.searchSongs(query, limit = 20, offset = 0)) {
+                    is com.musicfusion.platform.netease.NeteaseCloudResult.Success -> mapNeteaseTracks(result.value)
                     else -> emptyList()
                 }
             }
@@ -467,8 +890,15 @@ class HyperSonaAuthBackend private constructor(context: Context) {
             HyperSonaProvider.NETEASE -> {
                 val payload = (neteaseRepository.lyrics(track.id) as? com.musicfusion.platform.netease.NeteaseCloudResult.Success)?.value
                     ?: return@withContext null
-                val yrc = payload.yrc?.takeIf(String::isNotBlank)
-                (yrc ?: payload.lrc)?.let { HyperSonaLyrics(it, payload.translation) }
+                val yrcText = payload.yrc?.takeIf(String::isNotBlank)?.let(::normalizeNeteaseYrcText)
+                val lrcText = payload.lrc?.takeIf(String::isNotBlank)?.let(::normalizeNeteaseYrcText)
+                val normalized = when {
+                    yrcText != null && yrcText.contains("]<") -> yrcText
+                    lrcText != null -> lrcText
+                    yrcText != null -> yrcText
+                    else -> payload.lrc
+                }
+                normalized?.let { HyperSonaLyrics(it, payload.translation) }
             }
             HyperSonaProvider.KUGOU -> {
                 // Kugou's FileHash and EMixSongID are different identifiers.
@@ -636,31 +1066,212 @@ class HyperSonaAuthBackend private constructor(context: Context) {
         }
     }
 
+    /** Load an artist's public profile and hot songs from the active provider. */
+    suspend fun artistPage(
+        provider: HyperSonaProvider,
+        artistId: String? = null,
+        artistName: String = "",
+    ): HyperSonaArtistResult = withContext(Dispatchers.IO) {
+        try {
+            when (provider) {
+                HyperSonaProvider.KUGOU -> loadKugouArtistPage(artistId.orEmpty(), artistName)
+                HyperSonaProvider.NETEASE -> loadNeteaseArtistPage(artistId.orEmpty(), artistName)
+                HyperSonaProvider.QQ -> filterVipArtistResult(qqAccount.artistPage(artistId.orEmpty(), artistName))
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            HyperSonaArtistResult.Failed("读取歌手主页失败，请稍后重试")
+        }
+    }
+
+    private fun resolveKugouArtist(keyword: String): Pair<String, com.musicfusion.platform.kugou.KugouArtistSummary?> {
+        val query = keyword.trim()
+        if (query.isBlank()) return "" to null
+        val search = kugouDiscovery.searchArtists(query, page = 1, pageSize = 10)
+        val items = (search as? com.musicfusion.platform.kugou.KugouCloudResult.Success)?.value?.items.orEmpty()
+        val matched = items.firstOrNull { it.name.equals(query, ignoreCase = true) } ?: items.firstOrNull()
+        if (matched != null) return matched.id to matched
+        val fallbackTrack = runCatching { searchKugou(query) }.getOrDefault(emptyList())
+            .firstOrNull { it.artist.equals(query, ignoreCase = true) || it.artist.contains(query) }
+        return fallbackTrack?.artistId.orEmpty() to null
+    }
+
+    private fun loadKugouArtistPage(artistIdInput: String, nameHint: String): HyperSonaArtistResult {
+        var artistId = artistIdInput.trim()
+        var summary: com.musicfusion.platform.kugou.KugouArtistSummary? = null
+        if (artistId.isBlank()) {
+            if (nameHint.isBlank()) return HyperSonaArtistResult.Failed("缺少歌手信息")
+            val resolved = resolveKugouArtist(nameHint)
+            artistId = resolved.first
+            summary = resolved.second
+            if (artistId.isBlank()) return HyperSonaArtistResult.Failed("未找到该歌手")
+        }
+        val detailResult = kugouDiscovery.artistDetail(artistId)
+        val detail = (detailResult as? com.musicfusion.platform.kugou.KugouCloudResult.Success)?.value
+        if (detail == null && summary == null && nameHint.isNotBlank()) {
+            val resolved = resolveKugouArtist(nameHint)
+            if (resolved.first == artistId) summary = resolved.second
+        }
+        val songsResult = kugouDiscovery.artistSongs(artistId, page = 1, pageSize = 50)
+        val songItems = (songsResult as? com.musicfusion.platform.kugou.KugouCloudResult.Success)?.value?.items.orEmpty()
+        val songs = normalizeKugouTracks(songItems).map {
+            if (it.artistId.isNullOrBlank()) it.copy(artistId = artistId) else it
+        }
+        val songFailure = (songsResult as? com.musicfusion.platform.kugou.KugouCloudResult.Failure)?.reason
+        if (detail == null && summary == null && songs.isEmpty()) {
+            return HyperSonaArtistResult.Failed(songFailure ?: "未找到该歌手的公开资料")
+        }
+        val profile = HyperSonaArtist(
+            id = artistId,
+            name = detail?.name ?: summary?.name ?: nameHint.ifBlank { "歌手" },
+            provider = HyperSonaProvider.KUGOU,
+            avatarUrl = detail?.coverUrl ?: summary?.coverUrl ?: songs.firstOrNull()?.coverUrl,
+            description = detail?.intro,
+            songCount = detail?.songCount ?: summary?.songCount ?: songs.size,
+            albumCount = detail?.albumCount ?: summary?.albumCount,
+            followers = detail?.followers ?: summary?.followers,
+        )
+        val total = detail?.songCount ?: summary?.songCount ?: songs.size
+        return HyperSonaArtistResult.Success(HyperSonaArtistPage(profile, songs, maxOf(total, songs.size)))
+    }
+
+    private fun searchNeteaseArtistByName(keyword: String): HyperSonaArtist? {
+        val query = keyword.trim()
+        if (query.isBlank()) return null
+        val root = runCatching {
+            httpJson(
+                "https://music.163.com/api/search/get/web?s=${Uri.encode(query)}&type=100&limit=20&offset=0",
+                referer = "https://music.163.com/",
+                origin = "https://music.163.com",
+            )
+        }.getOrNull() ?: return null
+        val rows = root.optJSONObject("result")?.optJSONArray("artists") ?: return null
+        val candidates = (0 until rows.length()).mapNotNull { index ->
+            val row = rows.optJSONObject(index) ?: return@mapNotNull null
+            val id = row.optString("id").trim().takeIf(String::isNotBlank) ?: return@mapNotNull null
+            val name = row.optString("name").trim().takeIf(String::isNotBlank) ?: return@mapNotNull null
+            val aliasArray = row.optJSONArray("alias")
+            val alias = if (aliasArray == null) null else {
+                (0 until aliasArray.length()).mapNotNull { i ->
+                    aliasArray.optString(i).trim().takeIf(String::isNotBlank)
+                }.joinToString(" / ").takeIf(String::isNotBlank)
+            }
+            HyperSonaArtist(
+                id = id,
+                name = name,
+                provider = HyperSonaProvider.NETEASE,
+                avatarUrl = row.optString("picUrl").trim().takeIf(String::isNotBlank)
+                    ?: row.optString("img1v1Url").trim().takeIf(String::isNotBlank),
+                alias = alias,
+                songCount = row.optInt("musicSize").takeIf { it > 0 },
+                albumCount = row.optInt("albumSize").takeIf { it > 0 },
+            )
+        }
+        return candidates.firstOrNull { candidate ->
+            candidate.name.equals(query, ignoreCase = true) ||
+                candidate.alias?.split("/")?.any { it.trim().equals(query, ignoreCase = true) } == true
+        } ?: candidates.firstOrNull()
+    }
+
+    private fun loadNeteaseArtistPage(artistIdInput: String, nameHint: String): HyperSonaArtistResult {
+        var artistId = artistIdInput.trim()
+        var summary: HyperSonaArtist? = null
+        if (artistId.isBlank()) {
+            if (nameHint.isBlank()) return HyperSonaArtistResult.Failed("缺少歌手信息")
+            summary = searchNeteaseArtistByName(nameHint)
+            artistId = summary?.id.orEmpty()
+            if (artistId.isBlank()) return HyperSonaArtistResult.Failed("未找到该歌手")
+        }
+        val detail = runCatching {
+            httpJson(
+                "https://music.163.com/api/artist/$artistId",
+                referer = "https://music.163.com/",
+                origin = "https://music.163.com",
+            ).optJSONObject("artist")
+        }.getOrNull()
+        if (detail == null && summary == null && nameHint.isNotBlank()) {
+            summary = searchNeteaseArtistByName(nameHint)?.takeIf { it.id == artistId }
+        }
+        val songsResult = neteaseRepository.artistSongs(artistId, 50, 0)
+        val songs = when (songsResult) {
+            is com.musicfusion.platform.netease.NeteaseCloudResult.Success ->
+                mapNeteaseTracks(songsResult.value).map {
+                    if (it.artistId.isNullOrBlank()) it.copy(artistId = artistId) else it
+                }
+            else -> emptyList()
+        }
+        val songFailure = (songsResult as? com.musicfusion.platform.netease.NeteaseCloudResult.Failure)?.reason
+        if (detail == null && summary == null && songs.isEmpty()) {
+            return HyperSonaArtistResult.Failed(songFailure ?: "未找到该歌手的公开资料")
+        }
+        val aliases = detail?.optJSONArray("alias")?.let { array ->
+            (0 until array.length()).mapNotNull { index ->
+                array.optString(index).trim().takeIf(String::isNotBlank)
+            }.joinToString(" / ").takeIf(String::isNotBlank)
+        } ?: summary?.alias
+        val description = detail?.optString("briefDesc")?.trim()?.takeIf(String::isNotBlank)
+            ?: detail?.optString("trans")?.trim()?.takeIf(String::isNotBlank)
+        val musicSize = detail?.optInt("musicSize")?.takeIf { it > 0 } ?: summary?.songCount
+        val albumSize = detail?.optInt("albumSize")?.takeIf { it > 0 } ?: summary?.albumCount
+        val profile = HyperSonaArtist(
+            id = artistId,
+            name = detail?.optString("name")?.trim()?.takeIf(String::isNotBlank)
+                ?: summary?.name ?: nameHint.ifBlank { "歌手" },
+            provider = HyperSonaProvider.NETEASE,
+            avatarUrl = detail?.optString("picUrl")?.trim()?.takeIf(String::isNotBlank)
+                ?: detail?.optString("img1v1Url")?.trim()?.takeIf(String::isNotBlank)
+                ?: summary?.avatarUrl ?: songs.firstOrNull()?.coverUrl,
+            alias = aliases,
+            description = description,
+            songCount = musicSize ?: songs.size,
+            albumCount = albumSize,
+        )
+        val total = musicSize ?: songs.size
+        return HyperSonaArtistResult.Success(HyperSonaArtistPage(profile, songs, maxOf(total, songs.size)))
+    }
+
     private fun searchKugou(query: String): List<HyperSonaTrack> {
         val uri = Uri.parse("https://songsearch.kugou.com/song_search_v2").buildUpon()
-            .appendQueryParameter("keyword", query).appendQueryParameter("page", "1")
-            .appendQueryParameter("pagesize", "20").build()
-        val root = httpJson(uri.toString())
+            .appendQueryParameter("keyword", query)
+            .appendQueryParameter("page", "1")
+            .appendQueryParameter("pagesize", "20")
+            .appendQueryParameter("platform", "WebFilter")
+            .appendQueryParameter("tag", "em")
+            .appendQueryParameter("filter", "2")
+            .appendQueryParameter("iscorrection", "1")
+            .appendQueryParameter("privilege_filter", "0")
+            .appendQueryParameter("userid", "-1")
+            .appendQueryParameter("clientver", "2000")
+            .build()
+        val root = httpJson(
+            uri.toString(),
+            referer = "https://www.kugou.com/",
+            origin = "https://www.kugou.com",
+        )
         val rows = root.optJSONObject("data")?.optJSONArray("lists") ?: return emptyList()
         return buildList {
             for (i in 0 until rows.length()) {
                 val row = rows.optJSONObject(i) ?: continue
-                val id = row.optString("FileHash").ifBlank { row.optString("EMixSongID") }
-                if (id.isBlank()) continue
-                val hash = row.optString("FileHash").takeIf(String::isNotBlank)
+                val fileHash = row.optString("FileHash").trim().takeIf(String::isNotBlank)
+                val mixId = row.optString("EMixSongID").trim().ifBlank { row.optString("MixSongID").trim() }
+                    .takeIf(String::isNotBlank)
+                val id = fileHash ?: mixId ?: continue
                 add(HyperSonaTrack(
                     id = id,
-                    title = row.optString("SongName").ifBlank { "未知歌曲" },
-                    artist = row.optString("SingerName"),
-                    album = row.optString("AlbumName"),
+                    title = cleanKugouSearchText(row.optString("SongName")).ifBlank { "未知歌曲" },
+                    artist = cleanKugouSearchText(row.optString("SingerName")),
+                    album = cleanKugouSearchText(row.optString("AlbumName")),
                     durationMs = row.optLong("Duration").takeIf { it > 0 }?.times(1000),
-                    coverUrl = row.optString("Image").substringBefore("{size}"),
-                    playbackId = hash,
-                    kugouAlbumId = row.optString("AlbumID").takeIf(String::isNotBlank),
-                    kugouAlbumAudioId = row.optString("EMixSongID").takeIf(String::isNotBlank),
+                    coverUrl = normalizeKugouCover(row.optString("Image")),
+                    playbackId = fileHash,
+                    kugouAlbumId = row.optString("AlbumID").trim().takeIf(String::isNotBlank),
+                    kugouAlbumAudioId = mixId,
+                    artistId = row.kugouArtistId(),
+                    isVip = row.optInt("PayType", row.optInt("pay_type", row.optInt("HQPayType", 0))) > 0,
                 ))
             }
-        }
+        }.let(::filterVipTracks)
     }
 
     private fun searchQq(query: String): List<HyperSonaTrack> {
@@ -674,10 +1285,15 @@ class HyperSonaAuthBackend private constructor(context: Context) {
                 val row = rows.optJSONObject(i) ?: continue
                 val singers = row.optJSONArray("singer")
                 val artist = singers?.optJSONObject(0)?.optString("name").orEmpty()
-                val album = row.optJSONObject("album")?.optString("name").orEmpty()
+                val artistMid = singers?.optJSONObject(0)?.optString("mid").orEmpty()
+                    .ifBlank { row.optString("singer_mid") }.takeIf(String::isNotBlank)
+                val albumObj = row.optJSONObject("album")
+                val album = albumObj?.optString("name").orEmpty().ifBlank { row.optString("albumname") }
+                val albumMid = albumObj?.optString("mid").orEmpty().ifBlank { row.optString("albummid") }
                 val id = row.optString("mid").ifBlank { row.optString("songmid") }
                 if (id.isBlank()) continue
-                val cover = row.optJSONObject("album")?.optString("mid")?.takeIf { it.isNotBlank() }?.let { "https://y.gtimg.cn/music/photo_new/T002R300x300M000$it.jpg" }
+                val cover = albumMid.trim().takeIf(String::isNotBlank)
+                    ?.let { "https://y.gtimg.cn/music/photo_new/T002R300x300M000$it.jpg" }
                 val file = row.optJSONObject("file")
                 val numericSongId = listOf("songid", "id").firstNotNullOfOrNull { key ->
                     row.optString(key).trim().takeIf { value ->
@@ -696,18 +1312,25 @@ class HyperSonaAuthBackend private constructor(context: Context) {
                         .ifBlank { row.optString("media_mid") }.takeIf(String::isNotBlank),
                     qqSongType = row.optInt("songtype", 0),
                     qqCatalogType = row.optInt("type", row.optInt("songtype", 0)),
+                    artistId = artistMid,
+                    isVip = row.qqPayVip(),
                 ))
             }
-        }
+        }.let(::filterVipTracks)
     }
 
-    private fun httpJson(url: String, cookie: String? = null): JSONObject {
+    private fun httpJson(
+        url: String,
+        cookie: String? = null,
+        referer: String = "https://y.qq.com/",
+        origin: String = "https://y.qq.com",
+    ): JSONObject {
         val connection = URL(url).openConnection() as HttpURLConnection
         try {
             connection.connectTimeout = 8_000
             connection.readTimeout = 8_000
-            connection.setRequestProperty("Referer", "https://y.qq.com/")
-            connection.setRequestProperty("Origin", "https://y.qq.com")
+            connection.setRequestProperty("Referer", referer)
+            connection.setRequestProperty("Origin", origin)
             connection.setRequestProperty(
                 "User-Agent",
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
@@ -1278,6 +1901,128 @@ class QqMusicAccountService(private val store: CredentialStore) {
             }
         }
 
+    /** Add a song into a QQ online playlist. Only the built-in "我喜欢" list is verified writable. */
+    suspend fun addTrackToPlaylist(
+        playlist: PlatformPlaylistSummary,
+        track: HyperSonaTrack,
+    ): AddTrackToPlaylistResult = withContext(Dispatchers.IO) {
+        val cookie = loadCookie() ?: return@withContext AddTrackToPlaylistResult.NotConnected
+        if (!hasLogin(cookie)) return@withContext AddTrackToPlaylistResult.NotConnected
+        val likedPlaylist = playlist.category == PlatformPlaylistCategory.LIKED ||
+            playlist.id.trim() == "201"
+        if (!likedPlaylist) {
+            return@withContext AddTrackToPlaylistResult.Failed("QQ 音乐暂不支持向该歌单收藏歌曲，请先选择「我喜欢」")
+        }
+        val rawSongId = track.playbackId?.takeIf(String::isNotBlank) ?: track.id
+        val numericId = rawSongId.trim().toLongOrNull()?.takeIf { it > 0 }
+            ?: return@withContext AddTrackToPlaylistResult.Failed("歌曲 ID 无效，无法收藏")
+        val writeType = qqSonglistWriteType(track.qqCatalogType)
+        try {
+            val payload = JSONObject().apply {
+                put("comm", qqAndroidWriteComm(cookie))
+                put("req_0", JSONObject().apply {
+                    put("module", "music.musicasset.PlaylistDetailWrite")
+                    put("method", "AddSonglist")
+                    put("param", JSONObject().apply {
+                        put("dirId", 201)
+                        put("tid", 0)
+                        put("bFmtUtf8", true)
+                        put("v_songInfo", JSONArray().put(JSONObject().apply {
+                            put("songId", numericId)
+                            put("songType", writeType)
+                        }))
+                    })
+                })
+            }
+            val root = JSONObject(request("https://u.y.qq.com/cgi-bin/musicu.fcg", cookie, payload.toString()))
+            val rootCode = root.optInt("code", 0)
+            val response = root.optJSONObject("req_0")
+            val responseCode = response?.optInt("code", -1) ?: -1
+            val data = response?.optJSONObject("data")
+            val retCode = data?.optInt("retCode", -1) ?: -1
+            logFavorite(
+                "provider=QQ action=add_playlist songId=$numericId dirId=201 writeType=$writeType " +
+                    "rootCode=$rootCode responseCode=$responseCode retCode=$retCode",
+            )
+            if (rootCode == 0 && responseCode == 0 && retCode == 0) {
+                AddTrackToPlaylistResult.Success
+            } else {
+                AddTrackToPlaylistResult.Failed("QQ 音乐收藏失败，请稍后重试")
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: QqCredentialRejected) {
+            AddTrackToPlaylistResult.Failed("QQ 音乐登录凭证已失效，请重新登录")
+        } catch (_: QqProfileProtocolError) {
+            AddTrackToPlaylistResult.Failed("QQ 音乐返回了无法识别的数据")
+        } catch (_: IOException) {
+            AddTrackToPlaylistResult.Failed("QQ 音乐网络请求失败，请检查网络后重试")
+        } catch (_: Exception) {
+            AddTrackToPlaylistResult.Failed("暂时无法收藏到 QQ 音乐歌单，请稍后重试")
+        }
+    }
+
+    /** Remove a song from the QQ built-in "我喜欢" playlist. */
+    suspend fun removeTrackFromPlaylist(
+        playlist: PlatformPlaylistSummary,
+        track: HyperSonaTrack,
+    ): AddTrackToPlaylistResult = withContext(Dispatchers.IO) {
+        val cookie = loadCookie() ?: return@withContext AddTrackToPlaylistResult.NotConnected
+        if (!hasLogin(cookie)) return@withContext AddTrackToPlaylistResult.NotConnected
+        val likedPlaylist = playlist.category == PlatformPlaylistCategory.LIKED ||
+            playlist.id.trim() == "201"
+        if (!likedPlaylist) {
+            return@withContext AddTrackToPlaylistResult.Failed("QQ 音乐暂不支持从该歌单删除歌曲，目前仅支持「我喜欢」")
+        }
+        val rawSongId = track.playbackId?.takeIf(String::isNotBlank) ?: track.id
+        val numericId = rawSongId.trim().toLongOrNull()?.takeIf { it > 0 }
+            ?: return@withContext AddTrackToPlaylistResult.Failed("歌曲 ID 无效，无法删除")
+        val writeType = qqSonglistWriteType(track.qqCatalogType)
+        try {
+            val payload = JSONObject().apply {
+                put("comm", qqAndroidWriteComm(cookie))
+                put("req_0", JSONObject().apply {
+                    put("module", "music.musicasset.PlaylistDetailWrite")
+                    put("method", "DelSonglist")
+                    put("param", JSONObject().apply {
+                        put("dirId", 201)
+                        put("tid", 0)
+                        put("bFmtUtf8", true)
+                        put("v_songInfo", JSONArray().put(JSONObject().apply {
+                            put("songId", numericId)
+                            put("songType", writeType)
+                        }))
+                    })
+                })
+            }
+            val root = JSONObject(request("https://u.y.qq.com/cgi-bin/musicu.fcg", cookie, payload.toString()))
+            val rootCode = root.optInt("code", 0)
+            val response = root.optJSONObject("req_0")
+            val responseCode = response?.optInt("code", -1) ?: -1
+            val data = response?.optJSONObject("data")
+            val retCode = data?.optInt("retCode", -1) ?: -1
+            logFavorite(
+                "provider=QQ action=del_playlist songId=$numericId dirId=201 writeType=$writeType " +
+                    "rootCode=$rootCode responseCode=$responseCode retCode=$retCode",
+            )
+            if (rootCode == 0 && responseCode == 0 && retCode == 0) {
+                AddTrackToPlaylistResult.Success
+            } else {
+                AddTrackToPlaylistResult.Failed("QQ 音乐删除失败，请稍后重试")
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: QqCredentialRejected) {
+            AddTrackToPlaylistResult.Failed("QQ 音乐登录凭证已失效，请重新登录")
+        } catch (_: QqProfileProtocolError) {
+            AddTrackToPlaylistResult.Failed("QQ 音乐返回了无法识别的数据")
+        } catch (_: IOException) {
+            AddTrackToPlaylistResult.Failed("QQ 音乐网络请求失败，请检查网络后重试")
+        } catch (_: Exception) {
+            AddTrackToPlaylistResult.Failed("暂时无法从 QQ 音乐歌单删除歌曲，请稍后重试")
+        }
+    }
+
     /** Routes each shortcut to the QQ endpoint that actually owns that kind of content. */
     suspend fun homePlaylist(kind: DynamicPlaylistKind): DynamicPlaylistResult = withContext(Dispatchers.IO) {
         val cookie = loadCookie() ?: return@withContext DynamicPlaylistResult.NotConnected
@@ -1301,6 +2046,132 @@ class QqMusicAccountService(private val store: CredentialStore) {
         } catch (_: Exception) {
             DynamicPlaylistResult.Failed("暂时无法读取 QQ 音乐歌单，请稍后重试")
         }
+    }
+
+    /** All QQ playlists: profile likes, user-created directories and collected/saved lists. */
+    suspend fun allPlaylists(): PlatformPlaylistsResult = withContext(Dispatchers.IO) {
+        val cookie = loadCookie() ?: return@withContext PlatformPlaylistsResult.NotConnected
+        if (!hasLogin(cookie)) return@withContext PlatformPlaylistsResult.NotConnected
+        try {
+            val result = mutableListOf<PlatformPlaylistSummary>()
+            var availableSources = 0
+            try {
+                val rows = profile(cookie, includePlaylists = true).optJSONArray("mymusic").jsonObjects()
+                availableSources++
+                rows.forEach { row -> row.toPlatformPlaylist(PlatformPlaylistCategory.LIKED)?.let(result::add) }
+            } catch (e: QqCredentialRejected) {
+                throw e
+            } catch (_: Exception) {
+            }
+            try {
+                val rows = userPlaylists(cookie)
+                availableSources++
+                rows.forEach { row -> row.toPlatformPlaylist(PlatformPlaylistCategory.CREATED)?.let(result::add) }
+            } catch (e: QqCredentialRejected) {
+                throw e
+            } catch (_: Exception) {
+            }
+            try {
+                val rows = savedPlaylists(cookie)
+                availableSources++
+                rows.forEach { row -> row.toPlatformPlaylist(PlatformPlaylistCategory.COLLECTED)?.let(result::add) }
+            } catch (e: QqCredentialRejected) {
+                throw e
+            } catch (_: Exception) {
+            }
+            if (availableSources == 0) throw QqProfileProtocolError()
+            PlatformPlaylistsResult.Available(result.distinctBy { it.id })
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: QqCredentialRejected) {
+            PlatformPlaylistsResult.Failed("QQ 音乐登录凭证已失效，请重新登录")
+        } catch (_: QqProfileProtocolError) {
+            PlatformPlaylistsResult.Failed("QQ 音乐返回了无法识别的歌单数据")
+        } catch (_: IOException) {
+            PlatformPlaylistsResult.Failed("QQ 音乐网络请求失败，请检查网络后重试")
+        } catch (_: Exception) {
+            PlatformPlaylistsResult.Failed("暂时无法读取 QQ 音乐歌单，请稍后重试")
+        }
+    }
+
+    suspend fun playlistTracks(playlistId: String, title: String): DynamicPlaylistResult = withContext(Dispatchers.IO) {
+        val cookie = loadCookie() ?: return@withContext DynamicPlaylistResult.NotConnected
+        if (!hasLogin(cookie)) return@withContext DynamicPlaylistResult.NotConnected
+        val id = playlistId.trim()
+        if (id.isBlank()) return@withContext DynamicPlaylistResult.Failed("歌单 ID 无效")
+        try {
+            val tracks = allPlaylistTracks(cookie, id, 0)
+            DynamicPlaylistResult.Available(
+                DynamicPlaylist(
+                    id = "qq:playlist:$id",
+                    title = title.ifBlank { "歌单" },
+                    tracks = tracks,
+                ),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: QqCredentialRejected) {
+            DynamicPlaylistResult.Failed("QQ 音乐登录凭证已失效，请重新登录")
+        } catch (_: QqProfileProtocolError) {
+            DynamicPlaylistResult.Failed("QQ 音乐返回了无法识别的歌单数据")
+        } catch (_: IOException) {
+            DynamicPlaylistResult.Failed("QQ 音乐网络请求失败，请检查网络后重试")
+        } catch (_: Exception) {
+            DynamicPlaylistResult.Failed("暂时无法读取 QQ 音乐歌单，请稍后重试")
+        }
+    }
+
+    private fun savedPlaylists(cookie: String): List<JSONObject> {
+        val out = mutableListOf<JSONObject>()
+        val seen = mutableSetOf<String>()
+        var start = 0
+        while (start < 300) {
+            val rows = web("fav/fcgi-bin/fcg_get_profile_order_asset.fcg", mapOf(
+                "ct" to "24",
+                "cv" to "4747474",
+                "cid" to "205360956",
+                "userid" to cookie.qqUser(),
+                "reqtype" to "3",
+                "sin" to start.toString(),
+                "ein" to "50",
+            ), cookie).optJSONObject("data")?.optJSONArray("cdlist").jsonObjects()
+            if (rows.isEmpty()) break
+            var added = 0
+            rows.forEach { row ->
+                val key = playlistId(row) ?: row.toString()
+                if (seen.add(key)) {
+                    out += row
+                    added++
+                }
+            }
+            if (rows.size < 50 || added == 0) break
+            start += 50
+        }
+        return out
+    }
+
+    private fun JSONObject.toPlatformPlaylist(category: PlatformPlaylistCategory): PlatformPlaylistSummary? {
+        val id = playlistId(this)
+            ?: if (category == PlatformPlaylistCategory.LIKED) "201" else return null
+        val title = listOf("dissname", "diss_name", "title", "name")
+            .firstNotNullOfOrNull { key -> optString(key).trim().takeIf(String::isNotBlank) }
+            ?: if (category == PlatformPlaylistCategory.LIKED) "我喜欢" else "未命名歌单"
+        val cover = listOf("diss_cover", "imgurl", "logo", "picurl", "cover")
+            .firstNotNullOfOrNull { key -> optString(key).trim().takeIf(String::isNotBlank) }
+            ?.let { url ->
+                when {
+                    url.startsWith("//") -> "https:$url"
+                    url.startsWith("http://") -> "https://${url.removePrefix("http://")}"
+                    else -> url
+                }
+            }
+        return PlatformPlaylistSummary(
+            id = id,
+            title = title,
+            coverUrl = cover,
+            trackCount = playlistCount(this),
+            category = category,
+        )
     }
 
     private fun dailyRecommendations(cookie: String): DynamicPlaylistResult {
@@ -1508,17 +2379,91 @@ class QqMusicAccountService(private val store: CredentialStore) {
         }
     }
 
-    private fun rpc(cookie: String, module: String, method: String, parameters: Map<String, Any> = emptyMap()): JSONObject {
+    private fun rpc(
+        cookie: String?,
+        module: String,
+        method: String,
+        parameters: Map<String, Any> = emptyMap(),
+    ): JSONObject {
         val payload = JSONObject().apply {
-            put("comm", qqComm(cookie))
+            put("comm", if (cookie != null) qqComm(cookie) else qqPublicComm())
             put("req_0", JSONObject().apply {
                 put("module", module); put("method", method); put("param", JSONObject(parameters))
             })
         }
-        val root = checked(JSONObject(request("https://u.y.qq.com/cgi-bin/musicu.fcg", cookie, payload.toString())))
+        val root = checked(JSONObject(request("https://u.y.qq.com/cgi-bin/musicu.fcg", cookie.orEmpty(), payload.toString())))
         val result = root.optJSONObject("req_0") ?: throw QqProfileProtocolError()
         checked(result)
         return result.optJSONObject("data") ?: throw QqProfileProtocolError()
+    }
+
+    private fun qqPublicComm(): JSONObject = JSONObject().apply {
+        put("ct", 24); put("cv", 4747474); put("format", "json"); put("uin", "0")
+    }
+
+    /** QQ singer detail and hot songs work both signed in and anonymously. */
+    suspend fun artistPage(artistMid: String, fallbackName: String): HyperSonaArtistResult = withContext(Dispatchers.IO) {
+        val mid = artistMid.trim()
+        if (mid.isBlank()) return@withContext HyperSonaArtistResult.Failed("缺少歌手信息")
+        val cookie = loadCookie()?.takeIf { hasLogin(it) }
+        try {
+            val detail = rpc(
+                cookie,
+                "music.musichallSinger.SingerInfoInter",
+                "GetSingerDetail",
+                mapOf(
+                    "singer_mids" to JSONArray().put(mid),
+                    "pic" to 1,
+                    "group_singer" to 1,
+                    "wiki_singer" to 1,
+                    "ex_singer" to 1,
+                ),
+            )
+            val singer = detail.optJSONArray("singer_list")?.optJSONObject(0)
+            val basic = singer?.optJSONObject("basic_info")
+            val ex = singer?.optJSONObject("ex_info")
+            val pic = singer?.optJSONObject("pic")
+            val songsData = rpc(
+                cookie,
+                "music.musichallSong.SongListInter",
+                "GetSingerSongList",
+                mapOf("singerMid" to mid, "order" to 1, "number" to 50, "begin" to 0),
+            )
+            val songs = songsData.optJSONArray("songList")
+                .jsonObjects()
+                .mapNotNull { it.toHyperSonaTrack() }
+                .map { if (it.artistId.isNullOrBlank()) it.copy(artistId = mid) else it }
+            val avatar = sequenceOf(
+                pic?.optString("big_black"),
+                pic?.optString("big_white"),
+                pic?.optString("pic"),
+            ).mapNotNull { it?.trim()?.takeIf(String::isNotBlank) }
+                .map { if (it.startsWith("//")) "https:$it" else it.replaceFirst("http://", "https://") }
+                .firstOrNull()
+            val name = basic?.optString("name")?.trim()?.takeIf(String::isNotBlank)
+                ?: fallbackName.trim().takeIf(String::isNotBlank) ?: "歌手"
+            val total = songsData.optInt("totalNum").takeIf { it > 0 } ?: songs.size
+            val profile = HyperSonaArtist(
+                id = mid,
+                name = name,
+                provider = HyperSonaProvider.QQ,
+                avatarUrl = avatar,
+                alias = ex?.optString("foreign_name")?.trim()?.takeIf(String::isNotBlank),
+                description = ex?.optString("desc")?.trim()?.takeIf(String::isNotBlank),
+                songCount = total,
+            )
+            HyperSonaArtistResult.Success(HyperSonaArtistPage(profile, songs, maxOf(total, songs.size)))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: QqCredentialRejected) {
+            HyperSonaArtistResult.Failed("QQ 音乐登录凭证已失效，请重新登录")
+        } catch (_: QqProfileProtocolError) {
+            HyperSonaArtistResult.Failed("QQ 音乐返回了无法识别的数据")
+        } catch (_: IOException) {
+            HyperSonaArtistResult.Failed("网络请求失败，请检查网络后重试")
+        } catch (_: Exception) {
+            HyperSonaArtistResult.Failed("读取歌手主页失败，请稍后重试")
+        }
     }
 
     private fun profile(cookie: String, includePlaylists: Boolean = false): JSONObject =
@@ -1621,11 +2566,18 @@ private fun JSONObject.toHyperSonaTrack(): HyperSonaTrack? {
     val mid = text("mid", "songmid", "song_mid", "songMid") ?: return null
     val title = text("title", "name", "songname", "song_name", "songName") ?: return null
     val album = song.optJSONObject("album")
-    val albumMid = album?.optString("pmid").orEmpty().ifBlank {
-        album?.optString("mid").orEmpty().ifBlank { song.optString("albummid") }
+    val albumMid = album?.optString("mid").orEmpty().ifBlank {
+        album?.optString("pmid").orEmpty().ifBlank { song.optString("albummid") }
     }
-    val singers = (song.optJSONArray("singer") ?: song.optJSONArray("singer_list")).jsonObjects()
+    val singerRows = (song.optJSONArray("singer") ?: song.optJSONArray("singer_list")).jsonObjects()
+    val singers = singerRows
         .mapNotNull { row -> row.optString("name").ifBlank { row.optString("title") }.takeIf(String::isNotBlank) }
+    val artistId = singerRows.firstOrNull()
+        ?.optString("mid")
+        ?.trim()
+        ?.takeIf { it.isNotBlank() && it != "null" }
+        ?: singerRows.firstOrNull()?.optString("singer_mid")?.trim()?.takeIf(String::isNotBlank)
+        ?: text("singer_mid", "singerMid")
     return HyperSonaTrack(
         id = mid,
         title = title,
@@ -1640,7 +2592,123 @@ private fun JSONObject.toHyperSonaTrack(): HyperSonaTrack? {
             ?: song.optJSONObject("file")?.optString("media_mid")?.takeIf(String::isNotBlank),
         qqSongType = song.optInt("songtype", 0),
         qqCatalogType = song.optInt("type", song.optInt("songtype", 0)),
+        artistId = artistId,
+        isVip = song.qqPayVip() || (song !== this && this.qqPayVip()),
     )
+}
+
+private fun looksLikeTimedLyrics(raw: String): Boolean =
+    raw.lineSequence().any { line ->
+        val trimmed = line.trimStart()
+        Regex("""^\[\d{1,3}:\d{1,2}""").containsMatchIn(trimmed) ||
+            Regex("""^\[\d+,\d+]""").containsMatchIn(trimmed)
+    }
+
+/**
+ * Netease song/lyric/v1 mixes JSON credit lines with YRC word lines like
+ * `[start,duration](wordStart,wordDuration,flag)word ...`.
+ * Convert them into the shared parser's KRC dialect (relative word offsets), or plain LRC
+ * when a response only carries JSON credit lines.
+ */
+internal fun normalizeNeteaseYrcText(raw: String): String? {
+    val trimmed = raw.trim()
+    if (trimmed.isBlank()) return null
+    val rawLines = trimmed.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+    val krcLineRegex = Regex("""^\[(\d+),(\d+)](.*)$""")
+    val krcWordRegex = Regex("""\((\d+),(\d+)(?:,-?\d+)?\)""")
+    val hasKrcLines = rawLines.any { krcLineRegex.matches(it) }
+    val out = ArrayList<String>()
+    for (line in rawLines) {
+        if (line.startsWith("{")) {
+            if (hasKrcLines) continue
+            val obj = runCatching { JSONObject(line) }.getOrNull() ?: continue
+            val time = obj.optLong("t", -1L).takeIf { it >= 0 } ?: continue
+            val chunks = obj.optJSONArray("c") ?: continue
+            val text = buildString {
+                for (index in 0 until chunks.length()) {
+                    val chunk = chunks.optJSONObject(index) ?: continue
+                    append(chunk.optString("tx"))
+                }
+            }.trim()
+            if (text.isEmpty()) continue
+            out += String.format(
+                java.util.Locale.ROOT,
+                "[%02d:%02d.%03d]%s",
+                time / 60_000,
+                (time / 1_000) % 60,
+                time % 1_000,
+                text,
+            )
+            continue
+        }
+        val krcLine = krcLineRegex.matchEntire(line)
+        if (krcLine != null) {
+            val startMs = krcLine.groupValues[1].toLongOrNull() ?: continue
+            val durationMs = krcLine.groupValues[2].toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+            val rest = krcLine.groupValues[3]
+            val matches = krcWordRegex.findAll(rest).toList()
+            val converted = buildString {
+                append('[').append(startMs).append(',').append(durationMs).append(']')
+                if (matches.isEmpty()) {
+                    val plain = rest.trim()
+                    if (plain.isNotEmpty()) append("<0,").append(durationMs).append(",0>").append(plain)
+                } else {
+                    for (index in matches.indices) {
+                        val match = matches[index]
+                        val wordStart = match.groupValues[1].toLongOrNull() ?: startMs
+                        val wordDuration = match.groupValues[2].toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+                        val textEnd = matches.getOrNull(index + 1)?.range?.first ?: rest.length
+                        val word = rest.substring(match.range.last + 1, textEnd)
+                        if (word.isEmpty()) continue
+                        append('<').append((wordStart - startMs).coerceAtLeast(0L))
+                            .append(',').append(wordDuration).append(",0>")
+                            .append(word)
+                    }
+                }
+            }
+            if (converted.length > startMs.toString().length + durationMs.toString().length + 3) {
+                out += converted
+            }
+            continue
+        }
+        if (!hasKrcLines && looksLikeTimedLyrics(line)) out += line
+    }
+    return out.takeIf { it.isNotEmpty() }?.joinToString("\n")
+}
+
+private fun cleanKugouSearchText(value: String): String = value
+    .replace(Regex("(?i)</?em>"), "")
+    .replace("&amp;", "&")
+    .replace("&quot;", "\"")
+    .replace("&#39;", "'")
+    .replace("&lt;", "<")
+    .replace("&gt;", ">")
+    .replace("&nbsp;", " ")
+    .replace(Regex("<[^>]+>"), "")
+    .replace(Regex("\\s+"), " ")
+    .trim()
+
+private fun JSONObject.qqPayVip(): Boolean {
+    val pay = optJSONObject("pay") ?: return false
+    return pay.optInt("pay_play", pay.optInt("payplay", 0)) > 0
+}
+
+private fun JSONObject.kugouArtistId(): String? {
+    fun JSONArray?.firstId(): String? {
+        if (this == null) return null
+        for (index in 0 until length()) {
+            when (val value = opt(index)) {
+                is JSONObject -> value.optString("id").takeIf { it.isNotBlank() && it != "0" }?.let { return it }
+                is Number -> value.toLong().takeIf { it > 0 }?.let { return it.toString() }
+                is String -> value.trim().takeIf { it.isNotBlank() && it != "0" }?.let { return it }
+            }
+        }
+        return null
+    }
+    listOf("SingerId", "singerid", "Singers", "singers", "SingerInfos", "singerinfo", "authors")
+        .forEach { key -> optJSONArray(key).firstId()?.let { return it } }
+    optString("author_id").trim().takeIf { it.isNotBlank() && it != "0" }?.let { return it }
+    return null
 }
 
 private fun qqSonglistWriteType(songType: Int): Int = when (songType) {

@@ -12,7 +12,7 @@ import com.aritxonly.teakui.settings.TeakSettingsValueRow
 @Composable
 internal fun IndexedActionComponent(entry: Setting, runtime: SettingsPageRuntime) {
     when (entry.prefName) {
-        "developer_terrymifan" -> DeveloperRow(entry.title, R.drawable.dev_terrymifan, "", runtime.navigation.onDeveloper)
+        "developer_terrymifan" -> DeveloperRow(entry.title, R.drawable.dev_terrymifan, "https://www.coolapk.com/u/38791172", runtime.navigation.onDeveloper)
         "developer_aritx" -> DeveloperRow(entry.title, R.drawable.dev_artix, "https://github.com/AritxOnly", runtime.navigation.onDeveloper)
         "developer_teak" -> DeveloperRow(entry.title, R.drawable.dev_teak, "https://github.com/QxTeak", runtime.navigation.onDeveloper)
         "contributor_aritx" -> DeveloperRow(entry.title, R.drawable.dev_artix, "https://github.com/AritxOnly", runtime.navigation.onDeveloper)
