@@ -44,7 +44,7 @@ val keystoreProps = Properties().apply {
 
 val releaseStoreFile = providers.environmentVariable("ANDROID_KEYSTORE_PATH").orNull
 
-val releaseVersion = providers.gradleProperty("releaseVersion").orElse("1.1.1").get()
+val releaseVersion = providers.gradleProperty("releaseVersion").orElse("1.1.2").get()
 val versionMatch = Regex("(?:preview-(0|[1-9][0-9]?)\\.(0|[1-9][0-9]?)|(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]?)\\.(0|[1-9][0-9]?))").matchEntire(releaseVersion)
 val betaVersionMatch = Regex("(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]?)\\s+beta\\s+(0|[1-9][0-9]?)").matchEntire(releaseVersion)
 check(versionMatch != null || betaVersionMatch != null) {
@@ -180,6 +180,8 @@ dependencies {
     implementation(project(":core:domain"))
     implementation(project(":core:common"))
     testImplementation("junit:junit:4.13.2")
+    // Real org.json for JVM unit tests; android.jar only ships throwing stubs.
+    testImplementation("org.json:json:20250517")
     implementation(project(":core:model"))
     implementation(project(":TeakUI"))
     implementation(libs.adaptive.teakui)

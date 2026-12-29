@@ -116,9 +116,15 @@ private data class QqPlaybackAttempt(
     val comm: JSONObject,
     val filenameHint: String? = null,
     val qualityHint: MusicQuality? = null,
+    val preview: Boolean = false,
 )
 
 private data class QqPlaybackAnswer(val url: String?, val summary: String, val isTrial: Boolean = false)
+
+private data class QqAttemptRun(
+    val source: ResolvedMusicSource?,
+    val lastSummary: String,
+)
 
 /** The real HyperSona account graph, backed by Android Keystore credentials. */
 class HyperSonaAuthBackend private constructor(context: Context) {
@@ -1518,7 +1524,7 @@ class QqMusicAccountService(private val store: CredentialStore) {
             val mediaMid = track.qqMediaMid?.trim()?.takeIf(String::isNotBlank)
                 ?: file?.optString("media_mid")?.trim()?.takeIf(String::isNotBlank)
                 ?: track.id
-            val candidates = qqPlaybackFilenames(quality, mediaMid, file)
+            val candidates = qqPlaybackFilenames(quality, track.id, mediaMid, file)
             val attempts = qqPlaybackAttempts(cookie, fields, track, candidates, quality)
             if (com.aritxonly.bdfun.BuildConfig.DEBUG) {
                 com.aritxonly.bdfun.data.LogCollector.record(
@@ -1529,30 +1535,19 @@ class QqMusicAccountService(private val store: CredentialStore) {
                         "hasUin=${cookie.qqUser() != "0"} keyNames=${fields.keys.filter { it.contains("key") }.sorted()}",
                 )
             }
-            var lastSummary = "none"
-            for (attempt in attempts) {
-                val answer = try {
-                    qqPlaybackAttempt(cookie, attempt)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    QqPlaybackAnswer(null, "result=request_error type=${error.javaClass.simpleName}")
-                }
-                lastSummary = answer.summary
-                if (com.aritxonly.bdfun.BuildConfig.DEBUG) {
-                    com.aritxonly.bdfun.data.LogCollector.record("QQ_PLAYBACK", "attempt=${attempt.name} ${answer.summary}")
-                }
-                if (!answer.url.isNullOrBlank()) {
-                    val resolved = qqResolvedSource(answer.url, attempt, answer.isTrial)
-                    if (com.aritxonly.bdfun.BuildConfig.DEBUG) {
-                        com.aritxonly.bdfun.data.LogCollector.record(
-                            "QQ_PLAYBACK",
-                            "result=url_available strategy=${attempt.name} requested=${quality.name} " +
-                                "actual=${resolved.quality.name} codec=${resolved.codec} candidates=${candidates.size} " +
-                                "purlName=${qqPurlName(answer.url).take(32)} scheme=${answer.url.substringBefore("://", "unknown")}",
-                        )
-                    }
-                    return@runCatching resolved
+            val full = qqTryAttempts(cookie, attempts, quality, candidates.size)
+            if (full.source != null) return@runCatching full.source
+            var lastSummary = full.lastSummary
+            // Full-quality requests return an empty purl for VIP tracks without VIP permission.
+            // QQ still hands out the official preview stream if the RS02 filename is requested
+            // explicitly; without this fallback the track resolves to null and is skipped.
+            if (track.isVip) {
+                val previewInfo = trackInfo ?: runCatching { qqTrackInfo(cookie, track.id) }.getOrNull()
+                val previewAttempts = qqPreviewPlaybackAttempts(cookie, fields, track, previewInfo)
+                if (previewAttempts.isNotEmpty()) {
+                    val preview = qqTryAttempts(cookie, previewAttempts, quality, candidates.size)
+                    if (preview.source != null) return@runCatching preview.source
+                    lastSummary = preview.lastSummary
                 }
             }
             if (com.aritxonly.bdfun.BuildConfig.DEBUG) {
@@ -1571,8 +1566,45 @@ class QqMusicAccountService(private val store: CredentialStore) {
         }.getOrNull()
     }
 
+    private fun qqTryAttempts(
+        cookie: String,
+        attempts: List<QqPlaybackAttempt>,
+        requestedQuality: MusicQuality,
+        candidateCount: Int,
+    ): QqAttemptRun {
+        var lastSummary = "none"
+        for (attempt in attempts) {
+            val answer = try {
+                qqPlaybackAttempt(cookie, attempt)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                QqPlaybackAnswer(null, "result=request_error type=${error.javaClass.simpleName}")
+            }
+            lastSummary = answer.summary
+            if (com.aritxonly.bdfun.BuildConfig.DEBUG) {
+                com.aritxonly.bdfun.data.LogCollector.record("QQ_PLAYBACK", "attempt=${attempt.name} ${answer.summary}")
+            }
+            if (!answer.url.isNullOrBlank()) {
+                val resolved = qqResolvedSource(answer.url, attempt, answer.isTrial)
+                if (com.aritxonly.bdfun.BuildConfig.DEBUG) {
+                    com.aritxonly.bdfun.data.LogCollector.record(
+                        "QQ_PLAYBACK",
+                        "result=url_available strategy=${attempt.name} requested=${requestedQuality.name} " +
+                            "actual=${resolved.quality.name} codec=${resolved.codec} candidates=$candidateCount " +
+                            "trial=${resolved.isTrial} purlName=${qqPurlName(answer.url).take(32)} " +
+                            "scheme=${answer.url.substringBefore("://", "unknown")}",
+                    )
+                }
+                return QqAttemptRun(resolved, lastSummary)
+            }
+        }
+        return QqAttemptRun(null, lastSummary)
+    }
+
     private fun qqPlaybackFilenames(
         quality: MusicQuality,
+        songId: String,
         mediaMid: String,
         file: JSONObject?,
     ): List<String?> {
@@ -1586,67 +1618,69 @@ class QqMusicAccountService(private val store: CredentialStore) {
             val sizes = file.optJSONArray("size_new") ?: return true
             return sizes.optLong(index, 0L) > 0L
         }
+        // QQ expects prefix + songmid + media_mid; a single media_mid segment still gets a purl
+        // but the CDN answers 403 when the stream is opened.
+        fun full(prefix: String, extension: String): String =
+            qqFullPlaybackFilename(prefix, songId, mediaMid, extension)
         return buildList {
             when (quality) {
                 MusicQuality.MASTER -> {
-                    if (hasNewSize(0)) add("AI00$mediaMid.flac")
-                    if (hasSize("size_hires")) add("RS01$mediaMid.flac")
-                    if (hasSize("size_flac")) add("F000$mediaMid.flac")
-                    if (hasSize("size_320mp3", "size_320")) add("M800$mediaMid.mp3")
-                    if (hasSize("size_192ogg")) add("O600$mediaMid.ogg")
-                    if (hasSize("size_128mp3", "size_128")) add("M500$mediaMid.mp3")
+                    if (hasNewSize(0)) add(full("AI00", ".flac"))
+                    if (hasSize("size_hires")) add(full("RS01", ".flac"))
+                    if (hasSize("size_flac")) add(full("F000", ".flac"))
+                    if (hasSize("size_320mp3", "size_320")) add(full("M800", ".mp3"))
+                    if (hasSize("size_192ogg")) add(full("O600", ".ogg"))
+                    if (hasSize("size_128mp3", "size_128")) add(full("M500", ".mp3"))
                     add(null)
                 }
                 MusicQuality.VIVID -> {
-                    if (hasNewSize(2)) add("Q001$mediaMid.flac")
-                    if (hasNewSize(1)) add("Q000$mediaMid.flac")
-                    if (hasSize("size_hires")) add("RS01$mediaMid.flac")
-                    if (hasSize("size_flac")) add("F000$mediaMid.flac")
-                    if (hasSize("size_320mp3", "size_320")) add("M800$mediaMid.mp3")
-                    if (hasSize("size_128mp3", "size_128")) add("M500$mediaMid.mp3")
+                    if (hasNewSize(2)) add(full("Q001", ".flac"))
+                    if (hasNewSize(1)) add(full("Q000", ".flac"))
+                    if (hasSize("size_hires")) add(full("RS01", ".flac"))
+                    if (hasSize("size_flac")) add(full("F000", ".flac"))
+                    if (hasSize("size_320mp3", "size_320")) add(full("M800", ".mp3"))
+                    if (hasSize("size_128mp3", "size_128")) add(full("M500", ".mp3"))
                     add(null)
                 }
                 MusicQuality.SPATIAL -> {
-                    if (hasNewSize(1)) add("Q000$mediaMid.flac")
-                    if (hasSize("size_hires")) add("RS01$mediaMid.flac")
-                    if (hasSize("size_flac")) add("F000$mediaMid.flac")
-                    if (hasSize("size_320mp3", "size_320")) add("M800$mediaMid.mp3")
-                    if (hasSize("size_128mp3", "size_128")) add("M500$mediaMid.mp3")
+                    if (hasNewSize(1)) add(full("Q000", ".flac"))
+                    if (hasSize("size_hires")) add(full("RS01", ".flac"))
+                    if (hasSize("size_flac")) add(full("F000", ".flac"))
+                    if (hasSize("size_320mp3", "size_320")) add(full("M800", ".mp3"))
+                    if (hasSize("size_128mp3", "size_128")) add(full("M500", ".mp3"))
                     add(null)
                 }
                 MusicQuality.HIRES, MusicQuality.SURROUND, MusicQuality.DOLBY -> {
-                    if (hasSize("size_hires")) add("RS01$mediaMid.flac")
-                    if (hasSize("size_flac")) add("F000$mediaMid.flac")
-                    if (hasSize("size_320mp3", "size_320")) add("M800$mediaMid.mp3")
-                    if (hasSize("size_192ogg")) add("O600$mediaMid.ogg")
-                    if (hasSize("size_128mp3", "size_128")) add("M500$mediaMid.mp3")
+                    if (hasSize("size_hires")) add(full("RS01", ".flac"))
+                    if (hasSize("size_flac")) add(full("F000", ".flac"))
+                    if (hasSize("size_320mp3", "size_320")) add(full("M800", ".mp3"))
+                    if (hasSize("size_192ogg")) add(full("O600", ".ogg"))
+                    if (hasSize("size_128mp3", "size_128")) add(full("M500", ".mp3"))
                     add(null)
                 }
                 MusicQuality.LOSSLESS -> {
-                    if (hasSize("size_flac")) add("F000$mediaMid.flac")
-                    if (hasSize("size_ape")) add("A000$mediaMid.ape")
-                    if (hasSize("size_320mp3", "size_320")) add("M800$mediaMid.mp3")
-                    if (hasSize("size_192ogg")) add("O600$mediaMid.ogg")
-                    if (hasSize("size_128mp3", "size_128")) add("M500$mediaMid.mp3")
+                    if (hasSize("size_flac")) add(full("F000", ".flac"))
+                    if (hasSize("size_ape")) add(full("A000", ".ape"))
+                    if (hasSize("size_320mp3", "size_320")) add(full("M800", ".mp3"))
+                    if (hasSize("size_192ogg")) add(full("O600", ".ogg"))
+                    if (hasSize("size_128mp3", "size_128")) add(full("M500", ".mp3"))
                     add(null)
                 }
                 MusicQuality.HIGH -> {
-                    if (hasSize("size_320mp3", "size_320")) add("M800$mediaMid.mp3")
-                    if (hasSize("size_192ogg")) add("O600$mediaMid.ogg")
-                    if (hasSize("size_128mp3", "size_128")) add("M500$mediaMid.mp3")
+                    if (hasSize("size_320mp3", "size_320")) add(full("M800", ".mp3"))
+                    if (hasSize("size_192ogg")) add(full("O600", ".ogg"))
+                    if (hasSize("size_128mp3", "size_128")) add(full("M500", ".mp3"))
                     add(null)
                 }
                 MusicQuality.HIGHER -> {
-                    if (hasSize("size_192ogg")) add("O600$mediaMid.ogg")
-                    if (hasSize("size_192aac")) add("C600$mediaMid.m4a")
-                    if (hasSize("size_128mp3", "size_128")) add("M500$mediaMid.mp3")
+                    if (hasSize("size_192ogg")) add(full("O600", ".ogg"))
+                    if (hasSize("size_192aac")) add(full("C600", ".m4a"))
+                    if (hasSize("size_128mp3", "size_128")) add(full("M500", ".mp3"))
                     add(null)
                 }
                 else -> {
-                    if (file != null) {
-                        if (hasSize("size_128mp3", "size_128")) add("M500$mediaMid.mp3")
-                        if (hasSize("size_96aac", "size_48aac")) add("C400$mediaMid.m4a")
-                    }
+                    if (hasSize("size_128mp3", "size_128")) add(full("M500", ".mp3"))
+                    if (hasSize("size_96aac", "size_48aac")) add(full("C400", ".m4a"))
                     add(null)
                 }
             }
@@ -1661,12 +1695,23 @@ class QqMusicAccountService(private val store: CredentialStore) {
         quality: MusicQuality,
     ): List<QqPlaybackAttempt> {
         val user = cookie.qqUser()
-        val keys = (QQ_MUSIC_KEY_NAMES + listOf("p_skey", "skey", "p_lskey", "lskey"))
-            .mapNotNull { fields[it]?.takeIf(String::isNotBlank) }
-            .distinct()
-            .take(2)
-            .ifEmpty { listOf("") }
+        val keys = qqPlaybackKeys(fields)
         val attempts = mutableListOf<QqPlaybackAttempt>()
+        // Android client identity with the signed-in music key is QQ's canonical vkey path.
+        val androidComm = qqAndroidPlaybackComm(user, keys.first(), fields)
+        candidates.forEachIndexed { index, filename ->
+            if (filename == null) return@forEachIndexed
+            val hint = qqStreamInfo(filename)?.first ?: quality
+            attempts += QqPlaybackAttempt(
+                name = "android_vkey_${quality.name.lowercase()}_$index",
+                module = "music.vkey.GetVkey",
+                method = "UrlGetVkey",
+                param = qqPlaybackParam(user, track, filename),
+                comm = androidComm,
+                filenameHint = filename,
+                qualityHint = hint,
+            )
+        }
         val referenceComm = JSONObject().apply {
             put("ct", 24)
             put("cv", 0)
@@ -1682,7 +1727,7 @@ class QqMusicAccountService(private val store: CredentialStore) {
                 module = "vkey.GetVkeyServer",
                 method = "CgiGetVkey",
                 param = JSONObject().apply {
-                    put("guid", "1000000000")
+                    put("guid", QQ_PLAYBACK_GUID)
                     put("songmid", JSONArray().put(track.id))
                     put("songtype", JSONArray().put(0))
                     put("uin", user)
@@ -1706,7 +1751,7 @@ class QqMusicAccountService(private val store: CredentialStore) {
             "UrlGetVkey",
             JSONObject().apply {
                 put("uin", user)
-                put("guid", "1000000000")
+                put("guid", QQ_PLAYBACK_GUID)
                 put("songmid", singleMids)
                 put("songtype", singleTypes)
                 put("ctx", 0)
@@ -1715,26 +1760,21 @@ class QqMusicAccountService(private val store: CredentialStore) {
             qualityHint = quality,
         )
         val nonNullCandidates = candidates.filterNotNull()
-            .ifEmpty { listOf("M500${track.qqMediaMid?.takeIf(String::isNotBlank) ?: track.id}.mp3") }
+            .ifEmpty {
+                listOf(
+                    qqFullPlaybackFilename(
+                        "M500",
+                        track.id,
+                        track.qqMediaMid?.takeIf(String::isNotBlank) ?: track.id,
+                        ".mp3",
+                    )
+                )
+            }
         val songMids = JSONArray().apply { nonNullCandidates.forEach { put(track.id) } }
         val songTypes = JSONArray().apply { nonNullCandidates.forEach { put(track.qqSongType) } }
         val filenames = JSONArray().apply { nonNullCandidates.forEach(::put) }
         keys.forEachIndexed { index, key ->
-            val token = qqTokenHash(key)
-            val comm = JSONObject().apply {
-                put("uin", user)
-                put("authst", key)
-                put("format", "json")
-                put("ct", 24)
-                put("cv", 4747474)
-                put("platform", "yqq.json")
-                put("g_tk", token)
-                put("g_tk_new_20200303", token)
-                put("inCharset", "utf-8")
-                put("outCharset", "utf-8")
-                put("notice", 0)
-                put("needNewCode", 1)
-            }
+            val comm = qqWebKeyComm(user, key)
             attempts += QqPlaybackAttempt(
                 "url_vkey_key${index + 1}",
                 "music.vkey.GetVkey",
@@ -1742,7 +1782,7 @@ class QqMusicAccountService(private val store: CredentialStore) {
                 JSONObject().apply {
                     put("uin", user)
                     put("filename", filenames)
-                    put("guid", "1000000000")
+                    put("guid", QQ_PLAYBACK_GUID)
                     put("songmid", songMids)
                     put("songtype", songTypes)
                     put("ctx", 0)
@@ -1755,7 +1795,7 @@ class QqMusicAccountService(private val store: CredentialStore) {
                 "vkey.GetVkeyServer",
                 "CgiGetVkey",
                 JSONObject().apply {
-                    put("guid", "1000000000")
+                    put("guid", QQ_PLAYBACK_GUID)
                     put("songmid", songMids)
                     put("songtype", songTypes)
                     put("uin", user)
@@ -1770,6 +1810,101 @@ class QqMusicAccountService(private val store: CredentialStore) {
         return attempts
     }
 
+    /**
+     * QQ grants the official preview stream (RS02 + 14-char media_mid) to accounts without VIP.
+     * Only ask for it when the song detail does not explicitly say size_try=0, because such a
+     * filename returns a URL that the CDN answers with 404.
+     */
+    private fun qqPreviewPlaybackAttempts(
+        cookie: String,
+        fields: Map<String, String>,
+        track: HyperSonaTrack,
+        trackInfo: JSONObject?,
+    ): List<QqPlaybackAttempt> {
+        val file = trackInfo?.optJSONObject("file")
+        if (file != null && file.has("size_try") && file.optLong("size_try", 1L) <= 0L) return emptyList()
+        val mediaId = validQqMediaId(track.qqMediaMid) ?: validQqMediaId(file?.optString("media_mid"))
+            ?: return emptyList()
+        val filename = qqPreviewPlaybackFilename(mediaId) ?: return emptyList()
+        val user = cookie.qqUser()
+        val keys = qqPlaybackKeys(fields)
+        val attempts = mutableListOf<QqPlaybackAttempt>()
+        attempts += QqPlaybackAttempt(
+            name = "preview_rs02_android",
+            module = "music.vkey.GetVkey",
+            method = "UrlGetVkey",
+            param = qqPlaybackParam(user, track, filename),
+            comm = qqAndroidPlaybackComm(user, keys.first(), fields),
+            filenameHint = filename,
+            qualityHint = MusicQuality.STANDARD,
+            preview = true,
+        )
+        keys.forEachIndexed { index, key ->
+            attempts += QqPlaybackAttempt(
+                name = "preview_rs02_key${index + 1}",
+                module = "music.vkey.GetVkey",
+                method = "UrlGetVkey",
+                param = qqPlaybackParam(user, track, filename),
+                comm = qqWebKeyComm(user, key),
+                filenameHint = filename,
+                qualityHint = MusicQuality.STANDARD,
+                preview = true,
+            )
+        }
+        return attempts
+    }
+
+    private fun qqPlaybackParam(user: String, track: HyperSonaTrack, filename: String): JSONObject =
+        JSONObject().apply {
+            put("filename", JSONArray().put(filename))
+            put("guid", QQ_PLAYBACK_GUID)
+            put("songmid", JSONArray().put(track.id))
+            put("songtype", JSONArray().put(track.qqSongType))
+            put("uin", user)
+            put("ctx", 0)
+        }
+
+    private fun qqPlaybackKeys(fields: Map<String, String>): List<String> =
+        (QQ_MUSIC_KEY_NAMES + listOf("p_skey", "skey", "p_lskey", "lskey"))
+            .mapNotNull { fields[it]?.takeIf(String::isNotBlank) }
+            .distinct()
+            .take(2)
+            .ifEmpty { listOf("") }
+
+    private fun qqAndroidPlaybackComm(
+        user: String,
+        key: String,
+        fields: Map<String, String>,
+    ): JSONObject = JSONObject().apply {
+        put("ct", 11)
+        put("cv", 14090008)
+        put("v", 14090008)
+        put("chid", "10003505")
+        put("tmeAppID", "qqmusic")
+        put("qq", user)
+        put("authst", key)
+        put("tmeLoginType", qqLoginType(fields))
+        put("format", "json")
+    }
+
+    private fun qqWebKeyComm(user: String, key: String): JSONObject {
+        val token = qqTokenHash(key)
+        return JSONObject().apply {
+            put("uin", user)
+            put("authst", key)
+            put("format", "json")
+            put("ct", 24)
+            put("cv", 4747474)
+            put("platform", "yqq.json")
+            put("g_tk", token)
+            put("g_tk_new_20200303", token)
+            put("inCharset", "utf-8")
+            put("outCharset", "utf-8")
+            put("notice", 0)
+            put("needNewCode", 1)
+        }
+    }
+
     private fun qqResolvedSource(url: String, attempt: QqPlaybackAttempt, isTrial: Boolean = false): ResolvedMusicSource {
         val purlName = qqPurlName(url)
         val detected = qqStreamInfo(purlName) ?: attempt.filenameHint?.let(::qqStreamInfo)
@@ -1777,11 +1912,9 @@ class QqMusicAccountService(private val store: CredentialStore) {
         val codec = detected?.second?.takeIf(String::isNotBlank)
             ?: qqCodecFromName(purlName.ifBlank { attempt.filenameHint.orEmpty() })
         val bitrate = detected?.third ?: 0
-        return ResolvedMusicSource(url, quality, codec, bitrate, isTrial = isTrial)
+        val trial = isTrial || attempt.preview || qqPlaybackFileNameIsTrial(purlName)
+        return ResolvedMusicSource(url, quality, codec, bitrate, isTrial = trial)
     }
-
-    private fun qqPurlName(url: String): String =
-        url.substringBefore('?').substringAfterLast('/').uppercase()
 
     private fun qqCodecFromName(name: String): String = when (name.substringAfterLast('.', "").uppercase()) {
         "FLAC" -> "FLAC"
@@ -1798,6 +1931,7 @@ class QqMusicAccountService(private val store: CredentialStore) {
         return when {
             upper.startsWith("AI00") -> Triple(MusicQuality.MASTER, "FLAC", 0)
             upper.startsWith("RS01") -> Triple(MusicQuality.HIRES, "FLAC", 0)
+            upper.startsWith("RS02") -> Triple(MusicQuality.STANDARD, "MP3", 128_000)
             upper.startsWith("Q000") -> Triple(MusicQuality.SPATIAL, "FLAC", 0)
             upper.startsWith("Q001") || upper.startsWith("Q003") -> Triple(MusicQuality.VIVID, "FLAC", 0)
             upper.startsWith("F000") -> Triple(MusicQuality.LOSSLESS, "FLAC", 0)
@@ -1822,45 +1956,8 @@ class QqMusicAccountService(private val store: CredentialStore) {
             })
         }
         val root = JSONObject(request("https://u.y.qq.com/cgi-bin/musicu.fcg", cookie, envelope.toString()))
-        val response = root.optJSONObject("req_0") ?: root.keys().asSequence()
-            .mapNotNull { root.optJSONObject(it) }
-            .firstOrNull { it.has("code") && (it.has("data") || it.has("message") || it.has("msg")) }
-        val data = response?.optJSONObject("data")
-        val prefix = "reqCode=${response?.optInt("code", -1) ?: -1} dataCode=${data?.optInt("code", 0) ?: -1}"
-        if (data == null) {
-            return QqPlaybackAnswer(null, "$prefix infoCount=0 purlCount=0 hasSip=false")
-        }
-        val sip = data.optJSONArray("sip")?.let { entries ->
-            (0 until entries.length()).mapNotNull { entries.optString(it).takeIf(String::isNotBlank) }
-        }.orEmpty()
-        val infos = when (val midUrlInfo = data.opt("midurlinfo")) {
-            is JSONArray -> (0 until midUrlInfo.length()).mapNotNull(midUrlInfo::optJSONObject)
-            is JSONObject -> buildList {
-                add(midUrlInfo)
-                midUrlInfo.optJSONArray("list")?.let { list ->
-                    (0 until list.length()).mapNotNull(list::optJSONObject).forEach(::add)
-                }
-            }
-            else -> emptyList()
-        }
-        val purls = infos.mapNotNull { it.optString("purl").takeIf(String::isNotBlank) }
-        // Without VIP permission QQ may only expose the 30s preview URL (opi30surl).
-        val trialPurls = if (purls.isEmpty()) {
-            infos.mapNotNull { it.optString("opi30surl").takeIf(String::isNotBlank) }
-        } else emptyList()
-        val first = infos.firstOrNull()
-        val base = sip.firstOrNull { it.startsWith("https://", ignoreCase = true) } ?: sip.firstOrNull().orEmpty()
-        fun joinPurl(purl: String): String? = when {
-            purl.startsWith("http://") || purl.startsWith("https://") -> purl
-            base.isNotBlank() -> base.trimEnd('/') + "/" + purl.trimStart('/')
-            else -> null
-        }
-        val chosenPurl = purls.firstOrNull() ?: trialPurls.firstOrNull()
-        val resolved = chosenPurl?.let(::joinPurl)
-        val summary = "$prefix infoCount=${infos.size} purlCount=${purls.size} trialPurlCount=${trialPurls.size} " +
-            "firstResult=${first?.optInt("result", -1) ?: -1} firstSubcode=${first?.optInt("subcode", -1) ?: -1} " +
-            "hasSip=${sip.isNotEmpty()}"
-        return QqPlaybackAnswer(resolved, summary, isTrial = purls.isEmpty() && !resolved.isNullOrBlank())
+        val parsed = parseQqPlaybackEnvelope(root, previewRequested = attempt.preview)
+        return QqPlaybackAnswer(parsed.url, parsed.summary, parsed.isTrial)
     }
 
     /** Add/remove a QQ song from the account's built-in "我喜欢" directory. */
@@ -2573,6 +2670,91 @@ class QqMusicAccountService(private val store: CredentialStore) {
             manager.flush()
         }
     }
+}
+
+private const val QQ_PLAYBACK_GUID = "1000000000"
+private const val QQ_DEFAULT_STREAM_BASE = "http://dl.stream.qqmusic.qq.com/"
+private val QQ_MEDIA_ID_REGEX = Regex("^[A-Za-z0-9]{14}$")
+
+internal data class QqParsedPlayback(
+    val url: String?,
+    val summary: String,
+    val isTrial: Boolean,
+)
+
+internal fun qqPurlName(url: String): String =
+    url.substringBefore('?').substringBefore('#').substringAfterLast('/').uppercase()
+
+internal fun qqPlaybackFileNameIsTrial(filename: String): Boolean =
+    qqPurlName(filename).startsWith("RS02")
+
+/** QQ vkey filename is prefix + songmid + media_mid + extension; a one-segment name gets a CDN 403. */
+internal fun qqFullPlaybackFilename(
+    prefix: String,
+    songId: String,
+    mediaMid: String,
+    extension: String,
+): String = "$prefix$songId${mediaMid.trim().ifBlank { songId }}$extension"
+
+/** Official preview stream is RS02 + the 14-character media id; songmid must not be substituted. */
+internal fun qqPreviewPlaybackFilename(mediaId: String?): String? {
+    val id = mediaId?.trim().orEmpty()
+    return if (QQ_MEDIA_ID_REGEX.matches(id)) "RS02$id.mp3" else null
+}
+
+private fun validQqMediaId(value: String?): String? =
+    value?.trim()?.takeIf { it.isNotEmpty() && QQ_MEDIA_ID_REGEX.matches(it) }
+
+private fun qqLoginType(fields: Map<String, String>): Int =
+    (fields["tmelogintype"] ?: fields["login_type"])?.trim()?.toIntOrNull()
+        ?: if (fields.containsKey("wxopenid") || fields.containsKey("wxuin")) 2 else 1
+
+internal fun parseQqPlaybackEnvelope(root: JSONObject, previewRequested: Boolean = false): QqParsedPlayback {
+    val response = root.optJSONObject("req_0") ?: root.keys().asSequence()
+        .mapNotNull { root.optJSONObject(it) }
+        .firstOrNull { it.has("code") && (it.has("data") || it.has("message") || it.has("msg")) }
+    val data = response?.optJSONObject("data")
+    val prefix = "reqCode=${response?.optInt("code", -1) ?: -1} dataCode=${data?.optInt("code", 0) ?: -1}"
+    if (data == null) return QqParsedPlayback(null, "$prefix infoCount=0 purlCount=0 hasSip=false", false)
+    val sip = data.optJSONArray("sip")?.let { entries ->
+        (0 until entries.length()).mapNotNull { entries.optString(it).trim().takeIf(String::isNotBlank) }
+    }.orEmpty()
+    val infos = when (val midUrlInfo = data.opt("midurlinfo")) {
+        is JSONArray -> (0 until midUrlInfo.length()).mapNotNull(midUrlInfo::optJSONObject)
+        is JSONObject -> buildList {
+            add(midUrlInfo)
+            midUrlInfo.optJSONArray("list")?.let { list ->
+                (0 until list.length()).mapNotNull(list::optJSONObject).forEach(::add)
+            }
+        }
+        else -> emptyList()
+    }
+    fun purlValue(info: JSONObject, key: String): String? {
+        val raw = info.optString(key).trim().takeIf { it.isNotEmpty() && it != "null" } ?: return null
+        if (raw.startsWith("http://", true) || raw.startsWith("https://", true) || raw.contains('?')) return raw
+        val vkey = info.optString("vkey").trim().takeIf { it.isNotEmpty() && it != "null" }
+        return if (vkey != null) "$raw?vkey=$vkey" else raw
+    }
+    val purls = infos.mapNotNull { purlValue(it, "purl") }
+    // Without VIP permission QQ may only expose the 30s preview URL (opi30surl).
+    val trialPurls = if (purls.isEmpty()) infos.mapNotNull { purlValue(it, "opi30surl") } else emptyList()
+    val first = infos.firstOrNull()
+    val base = sip.firstOrNull { it.startsWith("https://", true) && !it.contains("://ws.", true) }
+        ?: sip.firstOrNull { !it.contains("://ws.", true) }
+        ?: sip.firstOrNull { it.startsWith("https://", true) }
+        ?: sip.firstOrNull()
+        ?: QQ_DEFAULT_STREAM_BASE
+    val chosen = purls.firstOrNull() ?: trialPurls.firstOrNull()
+    val resolved = chosen?.let { purl ->
+        if (purl.startsWith("http://", true) || purl.startsWith("https://", true)) purl
+        else base.trimEnd('/') + "/" + purl.trimStart('/')
+    }
+    val isTrial = resolved != null &&
+        (purls.isEmpty() || previewRequested || qqPlaybackFileNameIsTrial(resolved))
+    val summary = "$prefix infoCount=${infos.size} purlCount=${purls.size} trialPurlCount=${trialPurls.size} " +
+        "firstResult=${first?.optInt("result", -1) ?: -1} firstSubcode=${first?.optInt("subcode", -1) ?: -1} " +
+        "hasSip=${sip.isNotEmpty()}"
+    return QqParsedPlayback(resolved, summary, isTrial)
 }
 
 private fun JSONArray?.jsonObjects(): List<JSONObject> = if (this == null) emptyList()

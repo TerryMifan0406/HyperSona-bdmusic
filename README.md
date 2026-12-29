@@ -4,10 +4,10 @@
 
 HyperSona 是基于 [bdFun](https://github.com/QxTeak/bdFun) 二次开发的第三方非官方开源音乐播放器，沿用其 HyperOS 4 / TeakUI 视觉与交互体系，接入酷狗音乐、网易云音乐、QQ 音乐等平台，提供歌单、播放、歌词、音质切换与平板宽屏体验。
 
-- 当前版本：`1.1.1`
+- 当前版本：`1.1.2`
 - 项目仓库：<https://github.com/TerryMifan0406/HyperSona-bdmusic>
-- 下载地址：<https://github.com/TerryMifan0406/HyperSona-bdmusic/releases/tag/v1.1.1>
-- 源码下载：Release 附件 `HyperSona-V1.1.1-source.zip`（或仓库 `v1.1.1` 标签）
+- 下载地址：<https://github.com/TerryMifan0406/HyperSona-bdmusic/releases/tag/v1.1.2>
+- 源码下载：Release 附件 `HyperSona-V1.1.2-source.zip`（或仓库 `v1.1.2` 标签）
 - 用户须知：[USER_NOTICE.md](USER_NOTICE.md)
 - 第三方声明：[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 - 开源许可证：[GPL-3.0](LICENSE)
@@ -24,7 +24,7 @@ HyperSona 是基于 [bdFun](https://github.com/QxTeak/bdFun) 二次开发的第�
 - **宽屏与平板**：播放页在平板横屏下采用左 1/3 播放控制 + 右 2/3 歌词的分栏布局；设置、收藏与列表页面支持宽屏双栏与居中限宽。
 - **外观**：HyperOS 4 / 经典 / 官方风格与玻璃材质；「我的」页带 HyperSona 渐变字标与版本信息。
 - **自定义音源**：支持导入和管理落雪 LX 音源脚本，自动跨平台换源与歌词回退；自定义音源开关首次安装默认关闭。
-- **播放体验**：无 VIP 权限账号可开启「VIP 歌曲试听 5 秒后自动跳过」（每首 VIP 试听 5 秒后自动跳转，关闭后按官方默认 30 秒试听，有 VIP 权限不受影响，并与 VIP 过滤开关互斥）；酷狗「我喜欢」收藏与跨平台搜索/回退修复。
+- **????**?? VIP ????????VIP ???? 5 ?????????? VIP ?? 5 ??????????????? 30 ????? VIP ????????? VIP ?????????? QQ ?????? VIP ??????RS02?? vkey ??????????????????????????/?????
 
 ## 项目结构
 
@@ -56,20 +56,20 @@ python3 tools/setup-adaptive-teakui.py
 python3 tools/setup-miuix.py
 ```
 
-构建 Debug APK（版本号 `1.1.1`）：
+构建 Debug APK（版本号 `1.1.2`）：
 
 ```bash
 # Linux / macOS
-./gradlew :app:assembleDebug "-PreleaseVersion=1.1.1"
+./gradlew :app:assembleDebug "-PreleaseVersion=1.1.2"
 
 # Windows
-gradlew.bat :app:assembleDebug "-PreleaseVersion=1.1.1"
+gradlew.bat :app:assembleDebug "-PreleaseVersion=1.1.2"
 ```
 
 构建 Release APK：
 
 ```bash
-./gradlew :app:assembleRelease "-PreleaseVersion=1.1.1"
+./gradlew :app:assembleRelease "-PreleaseVersion=1.1.2"
 ```
 
 说明：
@@ -77,7 +77,7 @@ gradlew.bat :app:assembleDebug "-PreleaseVersion=1.1.1"
 - AdaptiveTeakUI 与 Miuix 固定快照由脚本准备到 `.local/`，不纳入仓库；如已在本机准备，可用 `ADAPTIVE_TEAKUI_SOURCE` / `MIUIX_SOURCE` 指定路径。
 - `hypersona/` 已包含 HyperSona 的 `shared` 模块与 `third_party/lyrickt` 源码，构建默认从仓库内解析，无需额外克隆；如需改用外部 HyperSona 源码树，可设置 `HYPERSONA_SOURCE`。
 - `app/src/main/jniLibs/` 已包含酷狗 MD3Music Rust 本地服务（`libkugou_server.so`）的预编译库。
-- `app/build.gradle.kts` 默认版本为 `1.1.1`，同时兼容 `x.y.z` 与 `preview-y.z` 格式。
+- `app/build.gradle.kts` 默认版本为 `1.1.2`，同时兼容 `x.y.z` 与 `preview-y.z` 格式。
 - 如本机未配置 Android SDK，请在项目根目录创建 `local.properties`：
 
 ```properties
