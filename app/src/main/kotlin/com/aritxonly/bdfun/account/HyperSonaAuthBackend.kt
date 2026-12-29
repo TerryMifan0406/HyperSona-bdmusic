@@ -118,7 +118,7 @@ private data class QqPlaybackAttempt(
     val qualityHint: MusicQuality? = null,
 )
 
-private data class QqPlaybackAnswer(val url: String?, val summary: String)
+private data class QqPlaybackAnswer(val url: String?, val summary: String, val isTrial: Boolean = false)
 
 /** The real HyperSona account graph, backed by Android Keystore credentials. */
 class HyperSonaAuthBackend private constructor(context: Context) {
@@ -730,7 +730,7 @@ class HyperSonaAuthBackend private constructor(context: Context) {
                 val codec = source.extension.orEmpty().uppercase().ifBlank {
                     if (actual in MUSIC_LOSSLESS_QUALITIES) "FLAC" else ""
                 }
-                ResolvedMusicSource(url, actual, codec, source.bitrate ?: 0)
+                ResolvedMusicSource(url, actual, codec, source.bitrate ?: 0, isTrial = source.isTrial)
             }
             HyperSonaProvider.KUGOU -> {
                 val source = kugouPlaybackTrack(track)
@@ -744,7 +744,7 @@ class HyperSonaAuthBackend private constructor(context: Context) {
                 val codec = resolved.extension?.uppercase().orEmpty().ifBlank {
                     if (actual == MusicQuality.LOSSLESS) "FLAC" else "MP3"
                 }
-                ResolvedMusicSource(url, actual, codec, bitrate)
+                ResolvedMusicSource(url, actual, codec, bitrate, isTrial = resolved.isTrial)
             }
             HyperSonaProvider.QQ -> qqAccount.resolvePlayback(track, quality)
         }
@@ -1543,7 +1543,7 @@ class QqMusicAccountService(private val store: CredentialStore) {
                     com.aritxonly.bdfun.data.LogCollector.record("QQ_PLAYBACK", "attempt=${attempt.name} ${answer.summary}")
                 }
                 if (!answer.url.isNullOrBlank()) {
-                    val resolved = qqResolvedSource(answer.url, attempt)
+                    val resolved = qqResolvedSource(answer.url, attempt, answer.isTrial)
                     if (com.aritxonly.bdfun.BuildConfig.DEBUG) {
                         com.aritxonly.bdfun.data.LogCollector.record(
                             "QQ_PLAYBACK",
@@ -1770,14 +1770,14 @@ class QqMusicAccountService(private val store: CredentialStore) {
         return attempts
     }
 
-    private fun qqResolvedSource(url: String, attempt: QqPlaybackAttempt): ResolvedMusicSource {
+    private fun qqResolvedSource(url: String, attempt: QqPlaybackAttempt, isTrial: Boolean = false): ResolvedMusicSource {
         val purlName = qqPurlName(url)
         val detected = qqStreamInfo(purlName) ?: attempt.filenameHint?.let(::qqStreamInfo)
         val quality = detected?.first ?: attempt.qualityHint ?: MusicQuality.STANDARD
         val codec = detected?.second?.takeIf(String::isNotBlank)
             ?: qqCodecFromName(purlName.ifBlank { attempt.filenameHint.orEmpty() })
         val bitrate = detected?.third ?: 0
-        return ResolvedMusicSource(url, quality, codec, bitrate)
+        return ResolvedMusicSource(url, quality, codec, bitrate, isTrial = isTrial)
     }
 
     private fun qqPurlName(url: String): String =
@@ -1844,19 +1844,23 @@ class QqMusicAccountService(private val store: CredentialStore) {
             else -> emptyList()
         }
         val purls = infos.mapNotNull { it.optString("purl").takeIf(String::isNotBlank) }
+        // Without VIP permission QQ may only expose the 30s preview URL (opi30surl).
+        val trialPurls = if (purls.isEmpty()) {
+            infos.mapNotNull { it.optString("opi30surl").takeIf(String::isNotBlank) }
+        } else emptyList()
         val first = infos.firstOrNull()
         val base = sip.firstOrNull { it.startsWith("https://", ignoreCase = true) } ?: sip.firstOrNull().orEmpty()
-        val resolved = purls.firstOrNull()?.let { purl ->
-            when {
-                purl.startsWith("http://") || purl.startsWith("https://") -> purl
-                base.isNotBlank() -> base.trimEnd('/') + "/" + purl.trimStart('/')
-                else -> null
-            }
+        fun joinPurl(purl: String): String? = when {
+            purl.startsWith("http://") || purl.startsWith("https://") -> purl
+            base.isNotBlank() -> base.trimEnd('/') + "/" + purl.trimStart('/')
+            else -> null
         }
-        val summary = "$prefix infoCount=${infos.size} purlCount=${purls.size} " +
+        val chosenPurl = purls.firstOrNull() ?: trialPurls.firstOrNull()
+        val resolved = chosenPurl?.let(::joinPurl)
+        val summary = "$prefix infoCount=${infos.size} purlCount=${purls.size} trialPurlCount=${trialPurls.size} " +
             "firstResult=${first?.optInt("result", -1) ?: -1} firstSubcode=${first?.optInt("subcode", -1) ?: -1} " +
             "hasSip=${sip.isNotEmpty()}"
-        return QqPlaybackAnswer(resolved, summary)
+        return QqPlaybackAnswer(resolved, summary, isTrial = purls.isEmpty() && !resolved.isNullOrBlank())
     }
 
     /** Add/remove a QQ song from the account's built-in "我喜欢" directory. */

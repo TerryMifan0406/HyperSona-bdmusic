@@ -370,6 +370,13 @@
             "default": false
           },
           {
+            "pref_name": "vip_preview_skip",
+            "type": "switch",
+            "title": "VIP 歌曲试听 5 秒后自动跳过",
+            "subtitle": "无 VIP 权限时，官方线路 VIP 歌曲试听 5 秒后自动跳到下一首；关闭后按官方默认 30 秒试听，有 VIP 权限不受影响。与自动过滤 VIP/付费歌曲不能同时开启",
+            "default": true
+          },
+          {
             "pref_name": "lx_source_enabled",
             "type": "extension",
             "title": "自定义音源接入",

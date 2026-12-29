@@ -48,6 +48,8 @@ data class ResolvedMusicSource(
     val quality: MusicQuality,
     val codec: String = "",
     val bitrate: Int = 0,
+    /** Official platform returned a trial/preview stream (no VIP playback permission). */
+    val isTrial: Boolean = false,
 )
 
 object MusicQualitySettings {

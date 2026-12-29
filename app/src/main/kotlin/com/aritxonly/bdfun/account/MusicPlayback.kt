@@ -346,8 +346,8 @@ object MusicPlayback {
             }
             engine.play()
             publish(index = index, isPlaying = true, positionMs = 0)
-            if (usingOfficialRoute && requestedItem.track.isVip) {
-                scheduleOfficialVipPreviewEnd(engine, requestId, requestedItem, index, skipAttempts)
+            if (usingOfficialRoute && requestedItem.track.isVip && resolved.isTrial) {
+                scheduleOfficialVipPreviewEnd(engine, requestId, requestedItem, index)
             }
             loadLyrics(appContext, item)
         }
@@ -369,16 +369,23 @@ object MusicPlayback {
         }
     }
 
+    private fun vipPreviewSkipEnabled(): Boolean {
+        val prefs = appContext.getSharedPreferences("settings", Context.MODE_PRIVATE)
+        return prefs.getBoolean(com.aritxonly.bdfun.core.domain.VIP_PREVIEW_SKIP_PREF_KEY, true) &&
+            !prefs.getBoolean(com.aritxonly.bdfun.core.domain.VIP_TRACK_FILTER_PREF_KEY, false)
+    }
+
     /**
-     * On the official platform route a VIP track may resolve to a 30s preview (or longer).
-     * Play it for at most 5 seconds, then notify the user and skip to the next song.
+     * Only official trial streams (no VIP playback permission) are candidates for the 5s cap.
+     * The setting is read live so turning it off during playback lets the default 30s preview
+     * continue; every skipped VIP track resets the failure-skip counter so consecutive VIP
+     * tracks each get their own 5s instead of stopping the queue.
      */
     private fun scheduleOfficialVipPreviewEnd(
         engine: PlaybackEngine,
         requestId: Long,
         item: MusicQueueItem,
         index: Int,
-        skipAttempts: Int,
     ) {
         officialVipPreviewJob?.cancel()
         officialVipPreviewJob = playbackScope.launch {
@@ -386,17 +393,21 @@ object MusicPlayback {
                 if (requestId != playRequestId || player !== engine) return@launch
                 val progress = runCatching { engine.progress() }.getOrNull() ?: return@launch
                 if (progress.positionMs >= OFFICIAL_VIP_PREVIEW_MS) {
+                    if (!vipPreviewSkipEnabled()) {
+                        officialVipPreviewJob = null
+                        return@launch
+                    }
                     val snapshot = mutableState.value
                     val current = snapshot.current ?: return@launch
                     if (snapshot.index != index || current.provider != item.provider || current.track.id != item.track.id) {
                         return@launch
                     }
-                    val nextIndex = nextIndexForAutoSkip(snapshot, index, skipAttempts)
+                    val nextIndex = nextIndexForAutoSkip(snapshot, index, 0)
                     officialVipPreviewJob = null
                     if (nextIndex != null) {
                         notifyPlayback("VIP 歌曲官方线路仅试听 5 秒，已自动跳过")
                         Log.d(TAG, "official vip auto skip provider=${item.provider} track=${item.track.id} next=$nextIndex")
-                        playIndex(nextIndex, skipAttempts + 1)
+                        playIndex(nextIndex, 0)
                     } else {
                         notifyPlayback("VIP 歌曲官方线路仅试听 5 秒，已停止播放")
                         Log.d(TAG, "official vip stop provider=${item.provider} track=${item.track.id}")
@@ -747,9 +758,10 @@ object MusicPlayback {
             if (current.provider != item.provider || current.track.id != item.track.id) return@launch
             val updated = current.copy(url = resolved.url)
             val queue = latest.queue.toMutableList().also { it[latest.index] = updated }
-            val officialVip = usingOfficialRoute && item.track.isVip
-            // Official VIP preview must start from 0 so it always gets the full 5s before skipping.
-            val effectivePosition = if (officialVip) 0L else position
+            val vipNotice = usingOfficialRoute && item.track.isVip
+            val officialVipTrial = vipNotice && resolved.isTrial
+            // Official trial starts from 0 so it always gets the full 5s before skipping.
+            val effectivePosition = if (officialVipTrial) 0L else position
             mutableState.value = latest.copy(
                 queue = queue,
                 actualQuality = resolved.quality,
@@ -763,7 +775,7 @@ object MusicPlayback {
             if (prepared is com.musicfusion.playback.api.PlaybackResult.Failure) {
                 if (wasPlaying) {
                     val nextIndex = nextIndexForAutoSkip(mutableState.value, snapshot.index, 0)
-                    if (officialVip) {
+                    if (vipNotice) {
                         notifyPlayback(
                             if (nextIndex != null) "VIP 歌曲官方线路无法播放，已自动跳过"
                             else "VIP 歌曲官方线路无法播放",
@@ -774,7 +786,7 @@ object MusicPlayback {
                         playIndex(nextIndex, 1)
                         return@launch
                     }
-                } else if (officialVip) {
+                } else if (vipNotice) {
                     notifyPlayback("VIP 歌曲官方线路无法播放")
                 }
                 abandonPlayback(newEngine, "播放源无法加载")
@@ -783,8 +795,8 @@ object MusicPlayback {
             newEngine.seekTo(effectivePosition)
             if (wasPlaying) newEngine.play()
             publish(positionMs = effectivePosition, isPlaying = wasPlaying)
-            if (officialVip) {
-                scheduleOfficialVipPreviewEnd(newEngine, requestId, updated, snapshot.index, 0)
+            if (officialVipTrial) {
+                scheduleOfficialVipPreviewEnd(newEngine, requestId, updated, snapshot.index)
             }
             loadLyrics(appContext, updated)
         }

@@ -11,7 +11,13 @@ internal class PlaybackSettingsStateHolder(
     floats: FloatSettingsWriter,
     codec: SearchHistoryCodec,
 ) : SettingsGroupStateHolder(prefs, values, floats, codec), PlaybackSettings {
-    override var filterVipTracks: Boolean by VipTrackFilterDelegate(prefs, values)
+    private val vipPlaybackFilter = VipPlaybackFilterState(prefs, values)
+    override var filterVipTracks: Boolean
+        get() = vipPlaybackFilter.filterVipTracks
+        set(value) { vipPlaybackFilter.filterVipTracks = value }
+    override var vipPreviewSkip: Boolean
+        get() = vipPlaybackFilter.vipPreviewSkip
+        set(value) { vipPlaybackFilter.vipPreviewSkip = value }
     private val adaptiveBufferingState = stateCell("adaptiveBufferingState",
         prefs.getBoolean(ADAPTIVE_BUFFERING_KEY, com.aritxonly.bdfun.core.domain.buffering.DEFAULT_ADAPTIVE_BUFFERING))
     override var adaptiveBuffering: Boolean
