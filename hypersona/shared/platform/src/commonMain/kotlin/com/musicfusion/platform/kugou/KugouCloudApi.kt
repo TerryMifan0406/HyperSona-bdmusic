@@ -222,7 +222,12 @@ class KugouCloudApi(
             is KugouCloudResult.NoCredential -> result
     }
 
-    /** Add one song to an account-owned playlist using Kugou's pipe payload. */
+    /**
+     * Add one song to an account-owned playlist through the same cloudlist v6
+     * endpoint the embedded MD3 Rust core uses. The old gateway GET alias
+     * (`/playlist/tracks/add`) often fails with 404/empty responses, which used
+     * to surface only as a misleading "网络不可用" error after the bridge failed.
+     */
     fun addPlaylistTrack(
         credential: KugouApiCredential,
         listId: String,
@@ -233,18 +238,21 @@ class KugouCloudApi(
         if (safeListId.isBlank() || safeListId == "0" || hash.isBlank()) {
             return KugouCloudResult.Failure("歌单或歌曲标识无效", KugouCloudFailureKind.UNKNOWN_SHAPE)
         }
-        val payload = listOf(
-            track.title.replace('|', ' ').replace(',', ' '),
-            hash,
-            track.albumId?.toLongOrNull()?.toString() ?: "0",
-            track.albumAudioId?.toLongOrNull()?.toString() ?: "0",
-        ).joinToString("|")
-        return playlistWrite(
-            credential = credential,
-            path = "/playlist/tracks/add",
-            params = mapOf("listid" to safeListId, "data" to payload),
-            operation = "添加收藏",
-        )
+        val userId = credential.userId.filter(Char::isDigit).ifBlank { "0" }
+        val title = track.title.replace('|', ' ').replace(',', ' ')
+        val albumId = track.albumId?.trim()?.toLongOrNull() ?: 0L
+        val mixSongId = track.albumAudioId?.trim()?.toLongOrNull() ?: 0L
+        val body = buildString {
+            append("{\"userid\":").append(userId)
+            append(",\"token\":\"").append(jsonEscape(credential.token))
+            append("\",\"listid\":\"").append(jsonEscape(safeListId))
+            append("\",\"list_ver\":0,\"type\":0,\"slow_upload\":1,\"scene\":\"false;null\",\"data\":[{")
+            append("\"number\":1,\"name\":\"").append(jsonEscape(title))
+            append("\",\"hash\":\"").append(jsonEscape(hash))
+            append("\",\"size\":0,\"sort\":0,\"timelen\":0,\"bitrate\":0,\"album_id\":")
+            append(albumId).append(",\"mixsongid\":").append(mixSongId).append("}]}")
+        }
+        return cloudListWrite(credential, "/cloudlist.service/v6/add_song", body, "添加收藏")
     }
 
     /** Remove a playlist record by fileid, never by song hash. */
@@ -255,14 +263,55 @@ class KugouCloudApi(
     ): KugouCloudResult<Unit> {
         val safeListId = listId.trim()
         val safeFileId = fileId.trim()
-        if (safeListId.isBlank() || safeListId == "0" || safeFileId.isBlank() || safeFileId == "0") {
+        val numericFileId = safeFileId.toLongOrNull()?.takeIf { it > 0L }
+        if (safeListId.isBlank() || safeListId == "0" || numericFileId == null) {
             return KugouCloudResult.Failure("歌单记录标识无效", KugouCloudFailureKind.UNKNOWN_SHAPE)
         }
-        return playlistWrite(
+        val userId = credential.userId.filter(Char::isDigit).ifBlank { "0" }
+        val body = buildString {
+            append("{\"listid\":\"").append(jsonEscape(safeListId))
+            append("\",\"userid\":").append(userId)
+            append(",\"data\":[{\"fileid\":").append(numericFileId)
+            append("}],\"type\":0,\"token\":\"").append(jsonEscape(credential.token))
+            append("\",\"list_ver\":0}")
+        }
+        return cloudListWrite(credential, "/cloudlist.service/v4/delete_songs", body, "取消收藏")
+    }
+
+    private fun cloudListWrite(
+        credential: KugouApiCredential,
+        path: String,
+        body: String,
+        label: String,
+    ): KugouCloudResult<Unit> {
+        val userId = credential.userId.filter(Char::isDigit).ifBlank { "0" }
+        val params = LinkedHashMap(baseParams(credential)).apply {
+            put("appid", "3116")
+            put("clientver", "11440")
+            put("last_time", (clock.nowEpochMillis() / 1000L).toString())
+            put("last_area", "gztx")
+            put("userid", userId)
+            put("token", credential.token)
+        }
+        val root = executeMd3Playback(
+            method = "POST",
+            host = HOST,
+            path = path,
+            params = params,
+            body = body,
             credential = credential,
-            path = "/playlist/tracks/del",
-            params = mapOf("listid" to safeListId, "fileids" to safeFileId),
-            operation = "取消收藏",
+            router = null,
+            userAgent = WRITE_CLIENT_UA,
+        ) ?: return KugouCloudResult.Failure("网络不可用", KugouCloudFailureKind.NETWORK)
+        val status = root.int("status")
+        val error = root.int("error_code") ?: root.int("errcode")
+        if (status == 1 && (error == null || error == 0)) return KugouCloudResult.Success(Unit)
+        if (status == null && error == null) {
+            return KugouCloudResult.Failure("${label}响应结构未识别", KugouCloudFailureKind.UNKNOWN_SHAPE)
+        }
+        return KugouCloudResult.Failure(
+            "${label}失败（status=${status ?: "?"}，error=${error ?: "?"}）",
+            KugouCloudFailureKind.REJECTED,
         )
     }
 
@@ -842,6 +891,7 @@ class KugouCloudApi(
         body: String,
         credential: KugouApiCredential?,
         router: String?,
+        userAgent: String = MD3_DEFAULT_UA,
     ): JsonValue.ObjectValue? {
         val signed = LinkedHashMap(params)
         signed["signature"] = KugouAndroidSignature.sign(signed, body)
@@ -868,7 +918,7 @@ class KugouCloudApi(
             }
         }
         val headers = buildList {
-            add(HttpHeader.of("User-Agent", MD3_DEFAULT_UA))
+            add(HttpHeader.of("User-Agent", userAgent))
             add(HttpHeader.of("dfid", credential?.dfid ?: "-"))
             add(HttpHeader.of("mid", credential?.mid ?: "-"))
             add(HttpHeader.of("clienttime", signed["clienttime"] ?: "0"))
@@ -1284,6 +1334,7 @@ class KugouCloudApi(
         const val MD3_DEFAULT_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        const val WRITE_CLIENT_UA = "Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi"
         const val DAILY_ROUTE = "everydayrec.service.kugou.com"
         const val PLAYLIST_ROUTE = "cloudlist.service.kugou.com"
         const val STANDARD_APP_ID = 1005

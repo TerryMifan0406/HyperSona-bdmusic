@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import androidx.core.content.ContextCompat
 import com.musicfusion.playback.android.Media3PlaybackEngine
 import com.musicfusion.playback.api.MediaSourceType
@@ -16,10 +17,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONObject
 import kotlin.random.Random
 
 data class MusicQueueItem(
@@ -51,6 +55,11 @@ data class MusicPlaybackState(
     val qualityOptionsFailed: Boolean = false,
     val qualityErrorText: String? = null,
     val qualityErrorTick: Long = 0,
+    val playbackErrorText: String? = null,
+    val playbackErrorTick: Long = 0L,
+    /** 底部小弹窗通知（如官方线路 VIP 歌曲试听 5 秒后自动跳过）。 */
+    val playbackNoticeText: String? = null,
+    val playbackNoticeTick: Long = 0L,
     /** 定时关闭剩余毫秒；0 表示未开启。 */
     val sleepTimerRemainingMs: Long = 0L,
 ) {
@@ -59,12 +68,14 @@ data class MusicPlaybackState(
 
 /** App-scoped Media3 engine shared by playlist rows, the mini player and the full player. */
 object MusicPlayback {
+    private const val TAG = "MusicPlayback"
     private const val REPEAT_OFF = 0
     private const val REPEAT_ALL = 1
     private const val REPEAT_ONE = 2
     private const val PLAYBACK_MODE_PREFS = "music_playback"
     private const val KEY_SHUFFLE = "shuffle"
     private const val KEY_REPEAT_MODE = "repeat_mode"
+    private const val OFFICIAL_VIP_PREVIEW_MS = 5_000L
     @Volatile private var player: PlaybackEngine? = null
     private val lyricScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val playbackScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -79,6 +90,7 @@ object MusicPlayback {
     @Volatile private var lyricInfoEnabled = true
     @Volatile private var lastLyricInfoPayload = ""
     private var sleepTimerJob: Job? = null
+    private var officialVipPreviewJob: Job? = null
     private val mutableState = MutableStateFlow(MusicPlaybackState())
     val state: StateFlow<MusicPlaybackState> = mutableState.asStateFlow()
 
@@ -141,7 +153,12 @@ object MusicPlayback {
     }
 
     fun toggle() {
-        val engine = player ?: return
+        val engine = player
+        if (engine == null) {
+            val snapshot = mutableState.value
+            if (snapshot.index in snapshot.queue.indices) playIndex(snapshot.index)
+            return
+        }
         val shouldPlay = !mutableState.value.playing
         if (shouldPlay) engine.play() else engine.pause()
         publish(isPlaying = shouldPlay)
@@ -149,7 +166,12 @@ object MusicPlayback {
 
     /** MediaSession/系统媒体按钮的「播放」只负责开始或继续，不能被空闲状态误切回暂停。 */
     fun play() {
-        val engine = player ?: return
+        val engine = player
+        if (engine == null) {
+            val snapshot = mutableState.value
+            if (snapshot.index in snapshot.queue.indices) playIndex(snapshot.index)
+            return
+        }
         if (engine.play() is com.musicfusion.playback.api.PlaybackResult.Success) {
             publish(isPlaying = true)
         }
@@ -202,10 +224,15 @@ object MusicPlayback {
             snapshot.repeatMode == REPEAT_ALL && snapshot.queue.isNotEmpty() -> playIndex(0)
         }
     }
-    fun playIndex(index: Int) {
+    fun playIndex(index: Int) = playIndex(index, skipAttempts = 0)
+
+    private fun playIndex(index: Int, skipAttempts: Int) {
+        if (!::appContext.isInitialized) return
         val snapshot = mutableState.value
         val requestedItem = snapshot.queue.getOrNull(index) ?: return
-        val engine = player ?: return
+        val engine = engine(appContext)
+        officialVipPreviewJob?.cancel()
+        officialVipPreviewJob = null
         lyricJob?.cancel()
         qualityOptionsJob?.cancel()
         qualityOptionsKey = null
@@ -218,7 +245,12 @@ object MusicPlayback {
             playRequestId
         }
         engine.pause()
+        val pendingQueue = snapshot.queue.toMutableList().also { queue ->
+            val current = queue.getOrNull(index) ?: return
+            queue[index] = if (current.isLocal) current else current.copy(url = "")
+        }
         mutableState.value = snapshot.copy(
+            queue = pendingQueue,
             index = index,
             playing = false,
             positionMs = 0,
@@ -234,12 +266,18 @@ object MusicPlayback {
             qualityOptionsLoading = false,
             qualityOptionsFailed = false,
             qualityErrorText = null,
+            playbackErrorText = null,
         )
         playbackScope.launch {
             if (requestedItem.isLocal) {
                 val localPath = requestedItem.localPath
                 if (localPath.isNullOrBlank()) {
-                    mutableState.value = mutableState.value.copy(lyricsLoading = false)
+                    val nextIndex = nextIndexForAutoSkip(mutableState.value, index, skipAttempts)
+                    if (nextIndex != null) {
+                        playIndex(nextIndex, skipAttempts + 1)
+                        return@launch
+                    }
+                    abandonPlayback(engine, "无法播放本地文件")
                     return@launch
                 }
                 engine.prepare(requestedItem.toPlaybackMedia())
@@ -258,30 +296,238 @@ object MusicPlayback {
             // HyperSona resolves remote media when a track is selected. Queue
             // entries only carry metadata; an earlier signed URL can expire
             // while another song is playing.
-            val resolved = runCatching {
-                HyperSonaAuthBackend.get(appContext)
-                    .resolvePlayback(requestedItem.provider, requestedItem.track, requestedQuality)
-            }.getOrNull()
+            val resolution = resolveMusicSource(requestedItem.provider, requestedItem.track, requestedQuality)
             if (requestId != playRequestId) return@launch
-            val refreshedUrl = resolved?.url
-            val item = if (!refreshedUrl.isNullOrBlank()) requestedItem.copy(url = refreshedUrl) else requestedItem
-            if (item.url.isBlank()) {
-                mutableState.value = mutableState.value.copy(lyricsLoading = false)
+            val resolved = resolution.source
+            // Never fall back to a stale queue URL: an earlier LX-resolved URL must not
+            // keep playing after the source was deleted or the switch was turned off.
+            val usingOfficialRoute = !LxSourceManager.isEnabled(appContext)
+            if (resolved == null || resolved.url.isBlank()) {
+                val reason = resolution.error ?: "无法获取播放地址"
+                val nextIndex = nextIndexForAutoSkip(mutableState.value, index, skipAttempts)
+                if (usingOfficialRoute && requestedItem.track.isVip) {
+                    notifyPlayback(
+                        if (nextIndex != null) "VIP 歌曲官方线路无法播放，已自动跳过"
+                        else "VIP 歌曲官方线路无法播放",
+                    )
+                }
+                if (nextIndex != null) {
+                    Log.d(TAG, "auto skip provider=${requestedItem.provider} track=${requestedItem.track.id} reason=$reason next=$nextIndex")
+                    playIndex(nextIndex, skipAttempts + 1)
+                    return@launch
+                }
+                abandonPlayback(engine, reason)
                 return@launch
             }
+            val item = requestedItem.copy(url = resolved.url)
             val currentQueue = mutableState.value.queue.toMutableList().also { it[index] = item }
             mutableState.value = mutableState.value.copy(
                 queue = currentQueue,
-                actualQuality = resolved?.quality,
-                qualityCodec = resolved?.codec.orEmpty(),
-                qualityBitrate = resolved?.bitrate ?: 0,
+                actualQuality = resolved.quality,
+                qualityCodec = resolved.codec,
+                qualityBitrate = resolved.bitrate,
             )
-            engine.prepare(item.toPlaybackMedia())
+            val prepared = engine.prepare(item.toPlaybackMedia())
+            if (prepared is com.musicfusion.playback.api.PlaybackResult.Failure) {
+                val nextIndex = nextIndexForAutoSkip(mutableState.value, index, skipAttempts)
+                if (usingOfficialRoute && requestedItem.track.isVip) {
+                    notifyPlayback(
+                        if (nextIndex != null) "VIP 歌曲官方线路无法播放，已自动跳过"
+                        else "VIP 歌曲官方线路无法播放",
+                    )
+                }
+                if (nextIndex != null) {
+                    Log.d(TAG, "auto skip provider=${requestedItem.provider} track=${requestedItem.track.id} reason=prepare_failed next=$nextIndex")
+                    playIndex(nextIndex, skipAttempts + 1)
+                    return@launch
+                }
+                abandonPlayback(engine, "播放源无法加载")
+                return@launch
+            }
             engine.play()
             publish(index = index, isPlaying = true, positionMs = 0)
+            if (usingOfficialRoute && requestedItem.track.isVip) {
+                scheduleOfficialVipPreviewEnd(engine, requestId, requestedItem, index, skipAttempts)
+            }
             loadLyrics(appContext, item)
         }
     }
+
+    /**
+     * Pick the next queue entry after a failed track, stopping after one full pass so a
+     * queue of unplayable VIP tracks can never spin forever.
+     */
+    private fun nextIndexForAutoSkip(snapshot: MusicPlaybackState, currentIndex: Int, skipAttempts: Int): Int? {
+        val size = snapshot.queue.size
+        if (size <= 1) return null
+        if (skipAttempts + 1 >= size) return null
+        val index = currentIndex.coerceIn(0, size - 1)
+        return when {
+            index < size - 1 -> index + 1
+            snapshot.repeatMode == REPEAT_ALL -> 0
+            else -> null
+        }
+    }
+
+    /**
+     * On the official platform route a VIP track may resolve to a 30s preview (or longer).
+     * Play it for at most 5 seconds, then notify the user and skip to the next song.
+     */
+    private fun scheduleOfficialVipPreviewEnd(
+        engine: PlaybackEngine,
+        requestId: Long,
+        item: MusicQueueItem,
+        index: Int,
+        skipAttempts: Int,
+    ) {
+        officialVipPreviewJob?.cancel()
+        officialVipPreviewJob = playbackScope.launch {
+            while (isActive) {
+                if (requestId != playRequestId || player !== engine) return@launch
+                val progress = runCatching { engine.progress() }.getOrNull() ?: return@launch
+                if (progress.positionMs >= OFFICIAL_VIP_PREVIEW_MS) {
+                    val snapshot = mutableState.value
+                    val current = snapshot.current ?: return@launch
+                    if (snapshot.index != index || current.provider != item.provider || current.track.id != item.track.id) {
+                        return@launch
+                    }
+                    val nextIndex = nextIndexForAutoSkip(snapshot, index, skipAttempts)
+                    officialVipPreviewJob = null
+                    if (nextIndex != null) {
+                        notifyPlayback("VIP 歌曲官方线路仅试听 5 秒，已自动跳过")
+                        Log.d(TAG, "official vip auto skip provider=${item.provider} track=${item.track.id} next=$nextIndex")
+                        playIndex(nextIndex, skipAttempts + 1)
+                    } else {
+                        notifyPlayback("VIP 歌曲官方线路仅试听 5 秒，已停止播放")
+                        Log.d(TAG, "official vip stop provider=${item.provider} track=${item.track.id}")
+                        stopPlaybackSilently(engine)
+                    }
+                    return@launch
+                }
+                delay(250)
+            }
+        }
+    }
+
+    private fun notifyPlayback(message: String) {
+        val latest = mutableState.value
+        mutableState.value = latest.copy(
+            playbackNoticeText = message,
+            playbackNoticeTick = latest.playbackNoticeTick + 1,
+        )
+    }
+
+    /** Release the engine without surfacing an error toast (used for the 5s VIP preview cap). */
+    private fun stopPlaybackSilently(engine: PlaybackEngine) {
+        if (player === engine) player = null
+        runCatching { engine.release() }
+        val latest = mutableState.value
+        mutableState.value = latest.copy(
+            playing = false,
+            positionMs = 0,
+            durationMs = latest.current?.track?.durationMs ?: 0L,
+            lyricsLoading = false,
+        )
+    }
+
+    /** Drop the stale previous media so a failed resolution can never resume the old song. */
+    private fun abandonPlayback(engine: PlaybackEngine, message: String) {
+        if (player === engine) player = null
+        runCatching { engine.release() }
+        val latest = mutableState.value
+        mutableState.value = latest.copy(
+            playing = false,
+            positionMs = 0,
+            durationMs = latest.current?.track?.durationMs ?: 0L,
+            lyricsLoading = false,
+            playbackErrorText = message,
+            playbackErrorTick = latest.playbackErrorTick + 1,
+        )
+    }
+    private data class TrackResolution(val source: ResolvedMusicSource?, val error: String?)
+
+    /**
+     * Port of LX Music's URL pipeline: try the selected source first; if it fails, find the
+     * same song on another platform (`findMusic` / toggle source) and try to resolve it there.
+     * The queue keeps the original track metadata, so UI/cover stay on the original platform
+     * while the audio URL can come from the toggled platform.
+     */
+    private suspend fun resolveMusicSource(
+        provider: HyperSonaProvider,
+        track: HyperSonaTrack,
+        quality: MusicQuality,
+    ): TrackResolution {
+        val lxEnabled = LxSourceManager.isEnabled(appContext)
+        val primary = resolveSingleSource(provider, track, quality)
+        if (primary.source != null) return primary
+        // 关闭自定义音源接入时严格走原平台线路，不允许跨平台换源绕过平台限制；
+        // 开启但没有任何已激活音源时也同样不能偷偷走平台线路。
+        if (!lxEnabled || !LxSourceManager.state.value.hasScript) return primary
+        val candidates = try {
+            MusicSourceFallback.candidates(appContext, provider, track)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w(TAG, "toggle source search failed provider=$provider track=${track.id}: ${error.message}")
+            emptyList()
+        }
+        for (candidate in candidates) {
+            val fallback = if (candidate.lxSource != null && candidate.lxMusicInfo != null) {
+                resolveExternalLxSource(candidate.lxSource, candidate.track, candidate.lxMusicInfo, quality)
+            } else {
+                val candidateProvider = candidate.provider ?: continue
+                resolveSingleSource(candidateProvider, candidate.track, quality)
+            }
+            if (fallback.source != null) {
+                Log.d(TAG, "toggle source success ${provider.name}:${track.id} -> ${candidate.label}:${candidate.track.id}")
+                return fallback
+            }
+            Log.d(TAG, "toggle source failed ${candidate.label}:${candidate.track.id} error=${fallback.error}")
+        }
+        return primary
+    }
+
+    private suspend fun resolveExternalLxSource(
+        source: String,
+        track: HyperSonaTrack,
+        musicInfo: JSONObject,
+        quality: MusicQuality,
+    ): TrackResolution {
+        val result = try {
+            LxSourceManager.resolveExternalPlayback(appContext, source, track, musicInfo, quality)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            LxSourceResolution(error = "自定义音源解析异常")
+        }
+        return TrackResolution(result.source, result.error ?: "无法通过自定义音源解析播放地址")
+    }
+
+    /**
+     * The custom-source switch is an exclusive route for the chosen platform:
+     * on => all imported LX sources, off => platform API.
+     */
+    private suspend fun resolveSingleSource(
+        provider: HyperSonaProvider,
+        track: HyperSonaTrack,
+        quality: MusicQuality,
+    ): TrackResolution {
+        if (LxSourceManager.isEnabled(appContext)) {
+            val result = try {
+                LxSourceManager.resolvePlayback(appContext, provider, track, quality)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                LxSourceResolution(error = "自定义音源解析异常")
+            }
+            return TrackResolution(result.source, result.error ?: "无法通过自定义音源解析播放地址")
+        }
+        val platform = runCatching {
+            HyperSonaAuthBackend.get(appContext).resolvePlayback(provider, track, quality)
+        }.getOrNull()
+        return TrackResolution(platform, if (platform == null) "无法获取播放地址" else null)
+    }
+
     private fun handleCompletion() {
         val snapshot = mutableState.value
         if (snapshot.queue.isEmpty() || snapshot.index !in snapshot.queue.indices) {
@@ -384,9 +630,7 @@ object MusicPlayback {
             qualityErrorText = null,
         )
         playbackScope.launch {
-            val resolved = runCatching {
-                HyperSonaAuthBackend.get(appContext).resolvePlayback(provider, item.track, quality)
-            }.getOrNull()
+            val resolved = resolveMusicSource(provider, item.track, quality).source
             if (requestId != playRequestId) return@launch
             val latest = mutableState.value
             val current = latest.current ?: return@launch
@@ -433,6 +677,116 @@ object MusicPlayback {
             engine.seekTo(position)
             if (wasPlaying) engine.play()
             publish(positionMs = position, isPlaying = wasPlaying)
+        }
+    }
+
+    /**
+     * Re-route the currently loaded remote media after the custom-source switch or active source
+     * changes. The old engine is released first, so a stale LX-resolved URL can never resume
+     * playing while the new route is resolving.
+     */
+    fun onSourceRoutingChanged(context: Context) {
+        if (!::appContext.isInitialized) appContext = context.applicationContext
+        val snapshot = mutableState.value
+        val item = snapshot.current ?: return
+        if (item.isLocal) return
+        val oldEngine = player ?: return
+        val progress = oldEngine.progress()
+        val position = progress.positionMs.takeIf { it > 0 } ?: snapshot.positionMs
+        val wasPlaying = progress.isPlaying || snapshot.playing
+        officialVipPreviewJob?.cancel()
+        officialVipPreviewJob = null
+        val requestId = synchronized(this) {
+            playRequestId += 1
+            lyricRequestId += 1
+            activeLyricKey = null
+            playRequestId
+        }
+        if (player === oldEngine) player = null
+        runCatching { oldEngine.release() }
+        val pendingQueue = snapshot.queue.toMutableList().also { queue ->
+            if (snapshot.index in queue.indices) {
+                val current = queue[snapshot.index]
+                if (!current.isLocal) queue[snapshot.index] = current.copy(url = "")
+            }
+        }
+        mutableState.value = snapshot.copy(
+            queue = pendingQueue,
+            playing = false,
+            positionMs = position,
+            playbackErrorText = null,
+        )
+        playbackScope.launch {
+            val resolution = resolveMusicSource(item.provider, item.track, snapshot.quality)
+            if (requestId != playRequestId) return@launch
+            val usingOfficialRoute = !LxSourceManager.isEnabled(appContext)
+            val resolved = resolution.source
+            if (resolved == null || resolved.url.isBlank()) {
+                val reason = resolution.error ?: "无法获取播放地址"
+                if (wasPlaying) {
+                    val nextIndex = nextIndexForAutoSkip(mutableState.value, snapshot.index, 0)
+                    if (usingOfficialRoute && item.track.isVip) {
+                        notifyPlayback(
+                            if (nextIndex != null) "VIP 歌曲官方线路无法播放，已自动跳过"
+                            else "VIP 歌曲官方线路无法播放",
+                        )
+                    }
+                    if (nextIndex != null) {
+                        Log.d(TAG, "auto skip after routing change track=${item.track.id} reason=$reason next=$nextIndex")
+                        playIndex(nextIndex, 1)
+                        return@launch
+                    }
+                } else if (usingOfficialRoute && item.track.isVip) {
+                    notifyPlayback("VIP 歌曲官方线路无法播放")
+                }
+                abandonPlayback(engine(appContext), reason)
+                return@launch
+            }
+            val latest = mutableState.value
+            val current = latest.current ?: return@launch
+            if (current.provider != item.provider || current.track.id != item.track.id) return@launch
+            val updated = current.copy(url = resolved.url)
+            val queue = latest.queue.toMutableList().also { it[latest.index] = updated }
+            val officialVip = usingOfficialRoute && item.track.isVip
+            // Official VIP preview must start from 0 so it always gets the full 5s before skipping.
+            val effectivePosition = if (officialVip) 0L else position
+            mutableState.value = latest.copy(
+                queue = queue,
+                actualQuality = resolved.quality,
+                qualityCodec = resolved.codec,
+                qualityBitrate = resolved.bitrate,
+                positionMs = effectivePosition,
+                playing = false,
+            )
+            val newEngine = engine(appContext)
+            val prepared = newEngine.prepare(updated.toPlaybackMedia())
+            if (prepared is com.musicfusion.playback.api.PlaybackResult.Failure) {
+                if (wasPlaying) {
+                    val nextIndex = nextIndexForAutoSkip(mutableState.value, snapshot.index, 0)
+                    if (officialVip) {
+                        notifyPlayback(
+                            if (nextIndex != null) "VIP 歌曲官方线路无法播放，已自动跳过"
+                            else "VIP 歌曲官方线路无法播放",
+                        )
+                    }
+                    if (nextIndex != null) {
+                        Log.d(TAG, "auto skip after routing prepare failure track=${item.track.id} next=$nextIndex")
+                        playIndex(nextIndex, 1)
+                        return@launch
+                    }
+                } else if (officialVip) {
+                    notifyPlayback("VIP 歌曲官方线路无法播放")
+                }
+                abandonPlayback(newEngine, "播放源无法加载")
+                return@launch
+            }
+            newEngine.seekTo(effectivePosition)
+            if (wasPlaying) newEngine.play()
+            publish(positionMs = effectivePosition, isPlaying = wasPlaying)
+            if (officialVip) {
+                scheduleOfficialVipPreviewEnd(newEngine, requestId, updated, snapshot.index, 0)
+            }
+            loadLyrics(appContext, updated)
         }
     }
 
@@ -559,17 +913,7 @@ object MusicPlayback {
                     "kugouAudioIdPresent=${!item.track.kugouAlbumAudioId.isNullOrBlank()} " +
                     "durationMs=${item.track.durationMs ?: 0}",
             )
-            val lyrics = try {
-                HyperSonaAuthBackend.get(context.applicationContext).lyrics(item.provider, item.track)
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                com.aritxonly.bdfun.data.LogCollector.record(
-                    "MUSIC_LYRICS",
-                    "lookup_exception provider=${item.provider} type=${error.javaClass.simpleName}",
-                )
-                null
-            }
+            val lyrics = lookupLyrics(context.applicationContext, item)
             com.aritxonly.bdfun.data.LogCollector.record(
                 "MUSIC_LYRICS",
                 "lookup_finished provider=${item.provider} available=${lyrics != null} " +
@@ -587,6 +931,49 @@ object MusicPlayback {
                 publishLyrics(item, lyrics)
             }
         }
+    }
+
+    private suspend fun lookupLyrics(context: Context, item: MusicQueueItem): HyperSonaLyrics? {
+        val backend = HyperSonaAuthBackend.get(context)
+        val primary = try {
+            backend.lyrics(item.provider, item.track)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            com.aritxonly.bdfun.data.LogCollector.record(
+                "MUSIC_LYRICS",
+                "lookup_exception provider=${item.provider} type=${error.javaClass.simpleName}",
+            )
+            null
+        }
+        if (primary != null && (primary.text.isNotBlank() || !primary.translation.isNullOrBlank())) return primary
+        val candidates = try {
+            MusicSourceFallback.candidates(context, item.provider, item.track)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w(TAG, "toggle lyrics search failed provider=${item.provider} track=${item.track.id}: ${error.message}")
+            emptyList()
+        }
+        for (candidate in candidates) {
+            val candidateProvider = candidate.provider ?: continue
+            val lyrics = try {
+                backend.lyrics(candidateProvider, candidate.track)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+            if (lyrics != null && (lyrics.text.isNotBlank() || !lyrics.translation.isNullOrBlank())) {
+                Log.d(
+                    TAG,
+                    "toggle lyrics success ${item.provider.name}:${item.track.id} -> " +
+                        "${candidateProvider.name}:${candidate.track.id} chars=${lyrics.text.length}",
+                )
+                return lyrics
+            }
+        }
+        return primary
     }
 
     /** Called by visible Compose surfaces to keep the seek display current without a second engine. */

@@ -30,6 +30,8 @@ private data class CreditProject(
 
 private val CreditProjects = listOf(
     CreditProject("bdFun", "https://github.com/QxTeak/bdFun"),
+    CreditProject("LX Music（落雪音乐）", "https://github.com/lyswhut/lx-music-desktop"),
+    CreditProject("LX Music Mobile（落雪音乐移动端）", "https://github.com/lyswhut/lx-music-mobile"),
     CreditProject("CoverFlow（ComposeCarouselSlider）", "https://github.com/Ali0092/ComposeCarouselSlider"),
     CreditProject("Apple Music 风格歌词", "https://github.com/HuangRunHua/Apple-Music-Lyric-Animation"),
     CreditProject("LyricKt（Tcrrry-Lyrics-Plugin）", "https://github.com/tcrrry/Tcrrry-Lyrics-Plugin"),

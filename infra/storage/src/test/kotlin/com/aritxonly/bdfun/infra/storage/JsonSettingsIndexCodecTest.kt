@@ -78,13 +78,15 @@ class JsonSettingsIndexCodecTest {
         val result = codec.decode(file.readText())
         assertTrue(result.toString(), result is SettingsIndexImport.Success)
         val index = SettingsIndex((result as SettingsIndexImport.Success).categories)
-        // HyperSona 精简后的设置索引：外观/关于/音乐与歌词/账号四类，共 37 项。
-        assertEquals(37, index.settings.size)
+        // HyperSona 精简后的设置索引：外观/关于/音乐与歌词/账号四类，共 39 项（含落雪音源开关与导入入口）。
+        assertEquals(39, index.settings.size)
         assertFalse(index.settings.containsKey("show_comment_count"))
         assertNotNull(index.settings["design_style"])
         assertFalse(index.settings.getValue("design_style").cloudManaged)
         assertEquals("dropdown", index.settings.getValue("design_style").type)
         assertEquals(SettingValue.Flag(false), index.settings.getValue("filter_vip_tracks").default)
+        assertEquals("extension", index.settings.getValue("lx_source_enabled").type)
+        assertEquals("action", index.settings.getValue("lx_source_import").type)
         assertEquals("root_footer", index.categories.first { it.route == "settings/account" }.layout)
     }
 }

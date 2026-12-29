@@ -369,6 +369,22 @@ window.SETTINGS_CATALOG = [
             "title": "自动过滤 VIP/付费歌曲",
             "subtitle": "歌单、推荐和搜索结果自动隐藏 VIP/付费歌曲，不修改平台原歌单",
             "default": false
+          },
+          {
+            "pref_name": "lx_source_enabled",
+            "type": "extension",
+            "title": "自定义音源接入",
+            "subtitle": "开启后优先使用已导入的落雪音源解析播放地址，关闭后使用平台原有线路",
+            "storage": "none",
+            "default": "",
+            "visible_when": "extension:lx_source_enabled"
+          },
+          {
+            "pref_name": "lx_source_import",
+            "type": "action",
+            "title": "导入落雪音源",
+            "storage": "none",
+            "default": ""
           }
         ]
       },

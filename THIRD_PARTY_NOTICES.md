@@ -70,11 +70,20 @@ bdFun 在支持联盟协议的 vivo 设备上使用 `gsai.sdk:sharedview-kit:1.0
 - 分发时保留该模块的 `LICENSE` 与版权声明。
 - 应用层 BAS 场景绘制基于 BiliPai [`BasScenePainter`](https://github.com/jay3-yy/BiliPai/blob/7a8cebf95fad712e60184e855575161599d591db/app/src/main/java/com/android/purebilibili/feature/video/ui/overlay/BasScenePainter.kt)（GPL-3.0）。bdFun 在 2026-11-18 接入自己的播放窗口并增加文本布局限制，来源和修改在文件头标明。
 
+## LX Music 自定义音源运行时
+
+- 仓库：https://github.com/lyswhut/lx-music-mobile
+- 许可证：Apache License 2.0
+- 使用方式：**移植 / 适配**自定义音源预加载脚本 `app/src/main/assets/lx-user-api-preload.js`（上游 `android/app/src/main/assets/script/user-api-preload.js`）与 `lx.utils` 加解密、HTTP 请求桥接行为；仅保留用户自行导入音源脚本的运行与播放地址解析能力，不内置任何音源。
+- QuickJS 运行时：[HarlonWang/quickjs-wrapper](https://github.com/HarlonWang/quickjs-wrapper)（`wang.harlon.quickjs:wrapper-android`，Apache-2.0）。
+
 ## 其他主要依赖
 
 | 项目 | 地址 | 许可证 |
 | --- | --- | --- |
 | PiliPlus | https://github.com/bggRGjQaUbCoE/PiliPlus | GPL-3.0 |
+| LX Music Mobile | https://github.com/lyswhut/lx-music-mobile | Apache-2.0 |
+| QuickJS Wrapper | https://github.com/HarlonWang/quickjs-wrapper | Apache-2.0 |
 | bilibili-API-collect | https://github.com/SocialSisterYi/bilibili-API-collect | 见仓库 |
 | AndroidX / Jetpack Compose | https://github.com/androidx/androidx | Apache-2.0 |
 | Media3 / ExoPlayer | https://github.com/androidx/media | Apache-2.0 |

@@ -28,9 +28,16 @@ internal fun SettingsScreenRoute(activity: ComponentActivity) {
             { destination -> openSettingsDestination(activity, destination) },
             { url -> openSettingsWebLink(activity, url) }, { activity.showToast(it) }),
         dependencies, AppGraph.api.isLoggedIn, AppGraph.settings.indexed,
-        extensions = recommendationSettingsExtensions(dependencies.recommendation) { activity.showToast(it) },
+        extensions = recommendationSettingsExtensions(dependencies.recommendation) { activity.showToast(it) } +
+            lxSourceSettingsExtensions(),
     )
 }
+
+@Composable
+private fun lxSourceSettingsExtensions(): Map<String, @Composable (com.aritxonly.bdfun.core.model.settings.Setting) -> Unit> =
+    remember {
+        mapOf("lx_source_enabled" to { entry -> com.aritxonly.bdfun.ui.LxSourceSwitchRow(entry) })
+    }
 
 private fun openSettingsDestination(context: ComponentActivity, destination: SettingsDestination) {
     when (destination) {

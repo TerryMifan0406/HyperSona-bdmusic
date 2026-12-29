@@ -11,3 +11,7 @@
 
 # ColorOS supplies this compile-only SDK on supported devices.
 -dontwarn com.oplus.animation.**
+
+# QuickJS JNI bridge resolves wrapper classes and callbacks by name from native code.
+-keep class com.whl.quickjs.** { *; }
+-dontwarn java.awt.**

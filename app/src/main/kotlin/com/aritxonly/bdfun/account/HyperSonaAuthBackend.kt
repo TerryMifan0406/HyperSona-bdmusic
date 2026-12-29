@@ -537,14 +537,17 @@ class HyperSonaAuthBackend private constructor(context: Context) {
         return PlatformPlaylistsResult.Available(result.distinctBy { it.id })
     }
 
-    private fun mapNeteaseTracks(tracks: List<com.musicfusion.platform.netease.NeteaseTrack>): List<HyperSonaTrack> =
+    private fun mapNeteaseTracks(
+        tracks: List<com.musicfusion.platform.netease.NeteaseTrack>,
+        applyVipFilter: Boolean = true,
+    ): List<HyperSonaTrack> =
         tracks.map {
             HyperSonaTrack(
                 it.id, it.title, it.artist, it.album, it.durationMs, it.coverUrl,
                 artistId = it.artistId,
                 isVip = it.fee > 0,
             )
-        }.let(::filterVipTracks)
+        }.let { if (applyVipFilter) filterVipTracks(it) else it }
 
     private fun normalizeKugouTracks(orderedTracks: List<KugouCloudTrack>): List<HyperSonaTrack> {
         val normalized = orderedTracks.map {
@@ -688,18 +691,23 @@ class HyperSonaAuthBackend private constructor(context: Context) {
         }.getOrNull()
     }
 
-    suspend fun search(provider: HyperSonaProvider, keyword: String): List<HyperSonaTrack> = withContext(Dispatchers.IO) {
+    suspend fun search(
+        provider: HyperSonaProvider,
+        keyword: String,
+        applyVipFilter: Boolean = true,
+    ): List<HyperSonaTrack> = withContext(Dispatchers.IO) {
         val query = keyword.trim()
         if (query.isBlank()) return@withContext emptyList()
         when (provider) {
             HyperSonaProvider.NETEASE -> {
                 when (val result = neteaseRepository.searchSongs(query, limit = 20, offset = 0)) {
-                    is com.musicfusion.platform.netease.NeteaseCloudResult.Success -> mapNeteaseTracks(result.value)
+                    is com.musicfusion.platform.netease.NeteaseCloudResult.Success ->
+                        mapNeteaseTracks(result.value, applyVipFilter)
                     else -> emptyList()
                 }
             }
-            HyperSonaProvider.KUGOU -> searchKugou(query)
-            HyperSonaProvider.QQ -> searchQq(query)
+            HyperSonaProvider.KUGOU -> searchKugou(query, applyVipFilter)
+            HyperSonaProvider.QQ -> searchQq(query, applyVipFilter)
         }
     }
 
@@ -1231,7 +1239,7 @@ class HyperSonaAuthBackend private constructor(context: Context) {
         return HyperSonaArtistResult.Success(HyperSonaArtistPage(profile, songs, maxOf(total, songs.size)))
     }
 
-    private fun searchKugou(query: String): List<HyperSonaTrack> {
+    private fun searchKugou(query: String, applyVipFilter: Boolean = true): List<HyperSonaTrack> {
         val uri = Uri.parse("https://songsearch.kugou.com/song_search_v2").buildUpon()
             .appendQueryParameter("keyword", query)
             .appendQueryParameter("page", "1")
@@ -1271,13 +1279,26 @@ class HyperSonaAuthBackend private constructor(context: Context) {
                     isVip = row.optInt("PayType", row.optInt("pay_type", row.optInt("HQPayType", 0))) > 0,
                 ))
             }
-        }.let(::filterVipTracks)
+        }.let { if (applyVipFilter) filterVipTracks(it) else it }
     }
 
-    private fun searchQq(query: String): List<HyperSonaTrack> {
+    private fun searchQq(query: String, applyVipFilter: Boolean = true): List<HyperSonaTrack> {
         val uri = Uri.parse("https://c.y.qq.com/soso/fcgi-bin/client_search_cp").buildUpon()
             .appendQueryParameter("format", "json").appendQueryParameter("p", "1")
-            .appendQueryParameter("n", "20").appendQueryParameter("w", query).build()
+            .appendQueryParameter("n", "20").appendQueryParameter("w", query)
+            .appendQueryParameter("inCharset", "utf8")
+            .appendQueryParameter("outCharset", "utf-8")
+            .appendQueryParameter("notice", "0")
+            .appendQueryParameter("platform", "yqq.json")
+            .appendQueryParameter("needNewCode", "0")
+            .appendQueryParameter("remoteplace", "txt.yqq.song")
+            .appendQueryParameter("t", "0")
+            .appendQueryParameter("aggr", "1")
+            .appendQueryParameter("cr", "1")
+            .appendQueryParameter("catZhida", "1")
+            .appendQueryParameter("lossless", "0")
+            .appendQueryParameter("flag_qc", "0")
+            .build()
         val root = httpJson(uri.toString(), qqAccount.cookieHeader())
         val rows = root.optJSONObject("data")?.optJSONObject("song")?.optJSONArray("list") ?: return emptyList()
         return buildList {
@@ -1316,7 +1337,7 @@ class HyperSonaAuthBackend private constructor(context: Context) {
                     isVip = row.qqPayVip(),
                 ))
             }
-        }.let(::filterVipTracks)
+        }.let { if (applyVipFilter) filterVipTracks(it) else it }
     }
 
     private fun httpJson(

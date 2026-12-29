@@ -5,13 +5,16 @@ import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
@@ -60,7 +63,9 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -90,6 +95,7 @@ import com.aritxonly.bdfun.account.HyperSonaComment
 import com.aritxonly.bdfun.account.HyperSonaLyrics
 import com.aritxonly.bdfun.account.HyperSonaProvider
 import com.aritxonly.bdfun.account.HyperSonaTrack
+import com.aritxonly.bdfun.account.LxSourceManager
 import com.aritxonly.bdfun.account.LyricsStyleStore
 import com.aritxonly.bdfun.account.MusicPlayback
 import com.aritxonly.bdfun.account.MusicQuality
@@ -154,6 +160,8 @@ private fun MusicPlayerContent(onBack: () -> Unit) {
         configuration.screenWidthDp > configuration.screenHeightDp
     val scope = rememberCoroutineScope()
     val playback by MusicPlayback.state.collectAsState()
+    val lxSourceEnabled by LxSourceManager.enabled.collectAsState()
+    LaunchedEffect(Unit) { LxSourceManager.ensureLoaded(context) }
     val current = playback.current
     val isLocal = current?.isLocal == true
     val onArtistClick: (() -> Unit)? = if (current != null && !isLocal && current.track.artist.isNotBlank()) {
@@ -176,6 +184,8 @@ private fun MusicPlayerContent(onBack: () -> Unit) {
     }
     var addToPlaylistTarget by remember { mutableStateOf<Pair<HyperSonaProvider, HyperSonaTrack>?>(null) }
     var showSleepTimerSheet by remember { mutableStateOf(false) }
+    var noticeText by remember { mutableStateOf("") }
+    var noticeVisible by remember { mutableStateOf(false) }
     val cycleRepeatWithHint: () -> Unit = {
         MusicPlayback.cycleRepeat()
         val hint = when (MusicPlayback.state.value.repeatMode) {
@@ -184,6 +194,16 @@ private fun MusicPlayerContent(onBack: () -> Unit) {
             else -> "顺序播放"
         }
         android.widget.Toast.makeText(context, hint, android.widget.Toast.LENGTH_SHORT).show()
+    }
+    val toggleLxSource: () -> Unit = {
+        val next = !LxSourceManager.enabled.value
+        LxSourceManager.setEnabled(context.applicationContext, next)
+        MusicPlayback.onSourceRoutingChanged(context.applicationContext)
+        android.widget.Toast.makeText(
+            context,
+            if (next) "自定义音源接入已开启" else "自定义音源接入已关闭",
+            android.widget.Toast.LENGTH_SHORT,
+        ).show()
     }
     val qualityMenu = remember { TeakMorphMenuState() }
     LaunchedEffect(widePlayer) {
@@ -209,6 +229,23 @@ private fun MusicPlayerContent(onBack: () -> Unit) {
         if (playback.qualityErrorTick > 0 && !qualityErrorText.isNullOrBlank()) {
             android.widget.Toast.makeText(context, qualityErrorText, android.widget.Toast.LENGTH_SHORT).show()
         }
+    }
+    val playbackErrorText = playback.playbackErrorText
+    LaunchedEffect(playback.playbackErrorTick) {
+        if (playback.playbackErrorTick > 0 && !playbackErrorText.isNullOrBlank()) {
+            android.widget.Toast.makeText(context, playbackErrorText, android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+    val playbackNoticeText = playback.playbackNoticeText
+    LaunchedEffect(playback.playbackNoticeTick) {
+        if (playback.playbackNoticeTick <= 0 || playbackNoticeText.isNullOrBlank()) {
+            noticeVisible = false
+            return@LaunchedEffect
+        }
+        noticeText = playbackNoticeText
+        noticeVisible = true
+        delay(2_800)
+        noticeVisible = false
     }
     LaunchedEffect(Unit) {
         while (true) {
@@ -374,6 +411,8 @@ private fun MusicPlayerContent(onBack: () -> Unit) {
                                 onSeek = MusicPlayback::seek,
                                 onShuffle = MusicPlayback::toggleShuffle,
                                 onRepeat = cycleRepeatWithHint,
+                                lxSourceEnabled = lxSourceEnabled,
+                                onToggleLxSource = toggleLxSource,
                                 sleepTimerRemainingMs = playback.sleepTimerRemainingMs,
                                 onSleepTimer = { showSleepTimerSheet = true },
                                 modifier = Modifier.weight(1f).fillMaxHeight(),
@@ -411,6 +450,8 @@ private fun MusicPlayerContent(onBack: () -> Unit) {
                             onSeek = MusicPlayback::seek,
                             onShuffle = MusicPlayback::toggleShuffle,
                             onRepeat = cycleRepeatWithHint,
+                            lxSourceEnabled = lxSourceEnabled,
+                            onToggleLxSource = toggleLxSource,
                             sleepTimerRemainingMs = playback.sleepTimerRemainingMs,
                             onSleepTimer = { showSleepTimerSheet = true },
                             showFavorite = !isLocal,
@@ -434,6 +475,28 @@ private fun MusicPlayerContent(onBack: () -> Unit) {
             remainingMs = playback.sleepTimerRemainingMs,
             onDismiss = { showSleepTimerSheet = false },
         )
+        AnimatedVisibility(
+            visible = noticeVisible,
+            enter = fadeIn() + slideInVertically { it / 2 },
+            exit = fadeOut() + slideOutVertically { it / 2 },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 28.dp, vertical = 22.dp),
+        ) {
+            Text(
+                text = noticeText,
+                color = colors.onBackground,
+                fontSize = 13.sp,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(colors.surfaceContainerHigh.copy(alpha = 0.96f))
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+            )
+        }
             }
         }
     }
@@ -685,6 +748,7 @@ private fun PlayerMainContent(
     qualityUi: MusicQualityUiState?,
     onFavorite: () -> Unit,
     onSeek: (Long) -> Unit, onShuffle: () -> Unit, onRepeat: () -> Unit,
+    lxSourceEnabled: Boolean, onToggleLxSource: () -> Unit,
     sleepTimerRemainingMs: Long,
     onSleepTimer: () -> Unit,
     modifier: Modifier = Modifier,
@@ -804,9 +868,14 @@ private fun PlayerMainContent(
                     2 -> teakIcons.lucide.Repeat1
                     else -> teakIcons.Refresh
                 },
-                when (repeatMode) { 1 -> "循环播放"; 2 -> "单曲循环"; else -> "顺序播放" },
+                when (repeatMode) { 1 -> "列表循环"; 2 -> "单曲循环"; else -> "顺序播放" },
                 onRepeat,
                 tint = if (repeatMode == 0) secondaryText else colors.primary,
+            )
+            LxSourceToggleIcon(
+                if (lxSourceEnabled) "关闭自定义音源接入" else "开启自定义音源接入",
+                onToggleLxSource,
+                tint = if (lxSourceEnabled) colors.primary else secondaryText,
             )
             PlayerIcon(
                 teakIcons.Recent,
@@ -1113,6 +1182,35 @@ private fun LyricsPlayerIcon(label: String, onClick: () -> Unit, size: androidx.
             }
             drawPath(flag, brush, style = Stroke(width = sw, cap = cap))
             drawCircle(brush, radius = w * 0.12f, center = Offset(w * 0.62f, h * 0.68f))
+        }
+    }
+}
+
+/** 播放器专用的自定义音源接入图标：自绘插头与线路，开启时高亮。 */
+@Composable
+private fun LxSourceToggleIcon(label: String, onClick: () -> Unit, size: androidx.compose.ui.unit.Dp = 44.dp, tint: Color) {
+    val lineWidth = 1.75.dp
+    Box(
+        Modifier.size(size).clip(CircleShape).clickable(onClick = onClick)
+            .semantics { contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.size(22.dp)) {
+            val w = this.size.width
+            val h = this.size.height
+            val sw = lineWidth.toPx()
+            val cap = StrokeCap.Round
+            val left = w * 0.27f
+            val right = w * 0.73f
+            val top = h * 0.40f
+            val bottom = h * 0.68f
+            drawRoundRect(
+                color = tint, topLeft = Offset(left, top), size = Size(right - left, bottom - top),
+                cornerRadius = CornerRadius(w * 0.10f, h * 0.10f), style = Stroke(width = sw),
+            )
+            drawLine(tint, Offset(w * 0.40f, top), Offset(w * 0.40f, h * 0.17f), sw, cap)
+            drawLine(tint, Offset(w * 0.60f, top), Offset(w * 0.60f, h * 0.17f), sw, cap)
+            drawLine(tint, Offset(w * 0.50f, bottom), Offset(w * 0.50f, h * 0.86f), sw, cap)
         }
     }
 }

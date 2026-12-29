@@ -10,6 +10,7 @@ import android.webkit.SslErrorHandler
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.enableEdgeToEdge
@@ -260,8 +261,10 @@ private fun HyperSonaAccountContent(
                             }
                             store.clearProviderProfile(current.provider)
                         }
-                        if (current.provider == HyperSonaProvider.QQ) {
-                            com.aritxonly.bdfun.account.QqMusicAccountService.clearWebSession(CookieManager.getInstance())
+                        if (current.provider == HyperSonaProvider.QQ || current.provider == HyperSonaProvider.NETEASE) {
+                            // 只删应用凭据不会清掉 WebView 里的 Cookie/localStorage，
+                            // 导致再次点「网页登录」时直接恢复到旧账号。
+                            clearWebLoginSession()
                         }
                         refreshToken++
                     }
@@ -500,6 +503,18 @@ private class ZxingQrEncoder(private val sizePx: Int = 640) : QrEncoder {
 
 private const val NETEASE_WEB_COOKIE_URL = "https://music.163.com"
 private const val QQ_WEB_COOKIE_URL = "https://y.qq.com"
+
+private fun clearWebLoginSession() {
+    runCatching {
+        val manager = CookieManager.getInstance()
+        // 只有登录页使用 WebView，清空全部 Cookie 才能覆盖 .music.163.com/.qq.com 等域下
+        // 的 HttpOnly 会话及第三方 Cookie；仅给几个已知名字写 Max-Age=0 会漏掉它们。
+        manager.removeAllCookies { manager.flush() }
+        manager.removeSessionCookies { manager.flush() }
+        manager.flush()
+        WebStorage.getInstance().deleteAllData()
+    }
+}
 
 // Keep the host-scoped Cookie string intact. Cross-host flattening can silently
 // replace a QQ session cookie with a stale same-name value.

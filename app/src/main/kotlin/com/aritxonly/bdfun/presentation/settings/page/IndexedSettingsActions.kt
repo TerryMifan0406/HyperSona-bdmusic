@@ -30,6 +30,7 @@ internal fun IndexedActionComponent(entry: Setting, runtime: SettingsPageRuntime
             runtime.navigation.onNotify("已清除开屏壁纸")
         }
         "logout" -> TeakSettingsActionRow(entry.title, color = Color(0xFFE5484D), onClick = runtime.navigation.onLogout)
+        "lx_source_import" -> LxSourceImportRow(entry)
         else -> SettingsDestinationAction(entry, runtime)
     }
 }

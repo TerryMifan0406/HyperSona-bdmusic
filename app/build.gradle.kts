@@ -44,7 +44,7 @@ val keystoreProps = Properties().apply {
 
 val releaseStoreFile = providers.environmentVariable("ANDROID_KEYSTORE_PATH").orNull
 
-val releaseVersion = providers.gradleProperty("releaseVersion").orElse("1.0.0").get()
+val releaseVersion = providers.gradleProperty("releaseVersion").orElse("1.1.0").get()
 val versionMatch = Regex("(?:preview-(0|[1-9][0-9]?)\\.(0|[1-9][0-9]?)|(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]?)\\.(0|[1-9][0-9]?))").matchEntire(releaseVersion)
 val betaVersionMatch = Regex("(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]?)\\s+beta\\s+(0|[1-9][0-9]?)").matchEntire(releaseVersion)
 check(versionMatch != null || betaVersionMatch != null) {
@@ -168,6 +168,7 @@ dependencies {
     implementation(project(":shared:playback:api"))
     implementation(project(":shared:playback:core"))
     implementation(project(":shared:playback:android"))
+    implementation(libs.quickjs.wrapper.android)
     compileOnly("com.oplus.animation:viewseamless:1.0.0")
     implementation(project(":feature:home"))
     implementation(project(":feature:video"))
