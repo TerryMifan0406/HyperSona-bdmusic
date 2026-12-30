@@ -418,6 +418,27 @@ window.SETTINGS_CATALOG = [
             "default": ""
           }
         ]
+      },
+      {
+        "title": "本地融合歌单",
+        "settings": [
+          {
+            "pref_name": "aggregate_dedup_enabled",
+            "type": "extension",
+            "title": "本地融合歌单去重",
+            "subtitle": "开启后自动把歌名和艺人相同的歌曲仅保留一首，按平台优先级决定保留哪个平台",
+            "storage": "none",
+            "default": ""
+          },
+          {
+            "pref_name": "aggregate_platform_priority",
+            "type": "extension",
+            "title": "去重优先保留平台",
+            "subtitle": "排序靠前的平台在去重时优先保留",
+            "storage": "none",
+            "default": ""
+          }
+        ]
       }
     ]
   },

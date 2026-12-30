@@ -27,8 +27,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,7 +48,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -54,18 +56,25 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -77,6 +86,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -97,14 +107,43 @@ import com.aritxonly.bdfun.account.MusicPlayback
 import com.aritxonly.bdfun.account.MusicQueueItem
 import com.aritxonly.bdfun.account.PlatformPlaylistCategory
 import com.aritxonly.bdfun.account.PlatformPlaylistSummary
+import com.aritxonly.bdfun.account.PlaylistArrangement
+import com.aritxonly.bdfun.account.PlaylistArrangementStore
+import com.aritxonly.bdfun.account.PlaylistBatch
+import com.aritxonly.bdfun.account.PlaylistSortMode
 import com.aritxonly.bdfun.account.PlaylistTrackRemovalResult
+import com.aritxonly.bdfun.account.ResolvedPlaylistBatch
+import com.aritxonly.bdfun.account.aggregatePlaylistAddedAt
+import com.aritxonly.bdfun.account.arrangePlaylistTracks
+import com.aritxonly.bdfun.account.ensurePlaylistBatchCustom
+import com.aritxonly.bdfun.account.localPlaylistAddedAt
+import com.aritxonly.bdfun.account.mergePlaylistBatchWithPrevious
+import com.aritxonly.bdfun.account.movePlaylistBatch
+import com.aritxonly.bdfun.account.movePlaylistTrackInBatchBy
 import com.aritxonly.bdfun.account.playLocalSongs
+import com.aritxonly.bdfun.account.reconcilePlaylistArrangement
+import com.aritxonly.bdfun.account.renamePlaylistBatch
+import com.aritxonly.bdfun.account.resetPlaylistArrangement
+import com.aritxonly.bdfun.account.resolvePlaylistBatches
+import com.aritxonly.bdfun.account.setPlaylistAllBatchesMode
+import com.aritxonly.bdfun.account.setPlaylistBatchMode
+import com.aritxonly.bdfun.account.splitPlaylistBatch
 import com.aritxonly.bdfun.account.toHyperSonaTrack
 import com.aritxonly.bdfun.presentation.common.pullrefresh.HomePullRefreshBox
 import com.aritxonly.bdfun.setSessionContent as setContent
 import com.aritxonly.bdfun.ui.MusicAddToPlaylistSheet
+import com.aritxonly.bdfun.ui.PlaylistBatchHeader
+import com.aritxonly.bdfun.ui.PlaylistBatchHeaderActions
+import com.aritxonly.bdfun.ui.PlaylistBatchHeaderHeight
+import com.aritxonly.bdfun.ui.PlaylistBatchModeSheet
+import com.aritxonly.bdfun.ui.PlaylistBatchRail
+import com.aritxonly.bdfun.ui.PlaylistBatchRenameSheet
+import com.aritxonly.bdfun.ui.PlaylistSortSheet
+import com.aritxonly.bdfun.ui.PlaylistSplitPointHeight
+import com.aritxonly.bdfun.ui.PlaylistSplitPointRow
 import com.aritxonly.bdfun.ui.TeakBareTheme
 import com.aritxonly.bdfun.ui.showToast
+import com.aritxonly.bdfun.ui.uiLabel
 import com.aritxonly.teakui.chrome.TeakLargeTitle
 import com.aritxonly.teakui.chrome.TeakLoadingIndicator
 import com.aritxonly.teakui.chrome.TeakRootLayerPage
@@ -120,6 +159,8 @@ import com.aritxonly.teakui.modal.AlertDialog
 import com.aritxonly.teakui.modal.TextButton
 import com.aritxonly.teakui.settings.TeakCheckbox
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -128,6 +169,7 @@ import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private sealed interface PlaylistRequest {
@@ -158,6 +200,59 @@ private data class PlaylistTrackCallbacks(
     val onSwipeOpenChange: (String, Boolean) -> Unit,
     val onMore: (HyperSonaTrack) -> Unit,
 )
+
+private data class PlaylistTracksUi(
+    val editable: Boolean,
+    val showMore: Boolean,
+    val editing: Boolean,
+    val batchEditing: Boolean,
+    val arrangementEnabled: Boolean,
+    val selectedIds: Set<String>,
+    val openSwipeTrackId: String?,
+    val addingSongs: Boolean,
+    val providerLabels: Map<String, String>?,
+)
+
+private data class PlaylistSectionActions(
+    val onPlayAll: () -> Unit,
+    val onAddSongs: (() -> Unit)?,
+    val onOpenSort: () -> Unit,
+)
+
+private data class PlaylistBatchEditorCallbacks(
+    val onRename: (String) -> Unit,
+    val onEditMode: (String) -> Unit,
+    val onMergePrevious: (String) -> Unit,
+    val onSelectBatch: (String) -> Unit,
+    val onMoveBatchTo: (String, Int) -> Unit,
+    val onMoveBatchStep: (String, Int) -> Unit,
+    val onMoveTrackBy: (String, String, Int) -> Unit,
+    val onBeginTrackDrag: (String) -> Unit,
+    val onSplit: (String, Int) -> Unit,
+)
+
+private data class PlaylistTrackDrag(
+    val batchId: String,
+    val onBegin: () -> Unit,
+    val onMoveBy: (Int) -> Unit,
+)
+
+private fun playlistArrangementStorageKey(request: PlaylistRequest): String = when (request) {
+    is PlaylistRequest.Shortcut -> "shortcut:${request.provider.name}:${request.kind.name}"
+    is PlaylistRequest.Remote -> listOf(
+        "remote",
+        request.provider.name,
+        request.playlistId,
+        request.listId.orEmpty(),
+        request.collectionId.orEmpty(),
+    ).joinToString(":")
+    is PlaylistRequest.Local -> "local:${request.playlistId}"
+    is PlaylistRequest.Aggregate -> "aggregate:${request.playlistId}"
+}
+
+/** Daily/radar/ranking/heart-radio are live platform feeds; sorting management does not apply. */
+private fun supportsPlaylistArrangement(request: PlaylistRequest): Boolean =
+    request !is PlaylistRequest.Shortcut || request.kind == DynamicPlaylistKind.LIKED_SONGS
 
 class MusicPlaylistActivity : VendorTransitionActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -253,10 +348,13 @@ private fun PlaylistContent(request: PlaylistRequest) {
     val backend = remember { runCatching { HyperSonaAuthBackend.get(context.applicationContext) }.getOrNull() }
     val localStore = remember { LocalMusicStore(context.applicationContext) }
     val aggregateStore = remember { AggregatePlaylistStore(context.applicationContext) }
+    val arrangementStore = remember { PlaylistArrangementStore(context.applicationContext) }
+    val arrangementKey = remember(request) { playlistArrangementStorageKey(request) }
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val isLocal = request is PlaylistRequest.Local
     val isAggregate = request is PlaylistRequest.Aggregate
+    val arrangementEnabled = remember(request) { supportsPlaylistArrangement(request) }
     val canEdit = isLocal || isAggregate || (request is PlaylistRequest.Remote && isRemotePlaylistWritable(request))
     val provider = when (request) {
         is PlaylistRequest.Shortcut -> request.provider
@@ -279,6 +377,11 @@ private fun PlaylistContent(request: PlaylistRequest) {
     var addToPlaylistTracks by remember(request) { mutableStateOf<List<HyperSonaTrack>?>(null) }
     var confirmDeletePlaylist by remember(request) { mutableStateOf(false) }
     var deletingPlaylist by remember(request) { mutableStateOf(false) }
+    var arrangement by remember(request) { mutableStateOf(PlaylistArrangement()) }
+    var sortSheetVisible by remember(request) { mutableStateOf(false) }
+    var batchEditing by remember(request) { mutableStateOf(false) }
+    var renameBatchId by remember(request) { mutableStateOf<String?>(null) }
+    var batchModeTargetId by remember(request) { mutableStateOf<String?>(null) }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, request) {
         val observer = LifecycleEventObserver { _, event ->
@@ -324,7 +427,35 @@ private fun PlaylistContent(request: PlaylistRequest) {
         openSwipeTrackId = null
     }
 
-    BackHandler(enabled = editing) { exitEdit() }
+    fun exitBatchEditing() {
+        batchEditing = false
+        renameBatchId = null
+        batchModeTargetId = null
+    }
+
+    fun updateArrangement(next: PlaylistArrangement) {
+        arrangement = next
+        arrangementStore.save(arrangementKey, next)
+    }
+
+    fun reconcileTracks(
+        tracks: List<HyperSonaTrack>,
+        fallbackAddedAt: Map<String, Long> = emptyMap(),
+    ) {
+        val stored = arrangementStore.load(arrangementKey)
+        val next = reconcilePlaylistArrangement(
+            stored = stored,
+            tracks = tracks,
+            fallbackAddedAt = fallbackAddedAt,
+            nowMs = System.currentTimeMillis(),
+        )
+        if (next != stored) arrangementStore.save(arrangementKey, next)
+        arrangement = next
+    }
+
+    BackHandler(enabled = editing || batchEditing) {
+        if (editing) exitEdit() else exitBatchEditing()
+    }
 
     fun aggregateResult(playlist: AggregatePlaylist?): DynamicPlaylistResult =
         if (playlist == null) {
@@ -341,12 +472,16 @@ private fun PlaylistContent(request: PlaylistRequest) {
 
     LaunchedEffect(request, trigger) {
         loading = true
+        var arrangementTracks: List<HyperSonaTrack>? = null
+        var arrangementFallback: Map<String, Long> = emptyMap()
         when (request) {
             is PlaylistRequest.Shortcut -> {
-                result = withContext(Dispatchers.IO) {
+                val loaded = withContext(Dispatchers.IO) {
                     backend?.homePlaylist(request.provider, request.kind)
                         ?: DynamicPlaylistResult.Failed("账号服务暂时不可用")
                 }
+                result = loaded
+                if (loaded is DynamicPlaylistResult.Available) arrangementTracks = loaded.playlist.tracks
             }
             is PlaylistRequest.Remote -> {
                 val loaded = withContext(Dispatchers.IO) {
@@ -359,6 +494,7 @@ private fun PlaylistContent(request: PlaylistRequest) {
                     ) ?: DynamicPlaylistResult.Failed("账号服务暂时不可用")
                 }
                 result = loaded
+                if (loaded is DynamicPlaylistResult.Available) arrangementTracks = loaded.playlist.tracks
                 if (editing) {
                     (loaded as? DynamicPlaylistResult.Available)?.let { available ->
                         val validIds = available.playlist.tracks.mapTo(mutableSetOf()) { it.id }
@@ -375,7 +511,8 @@ private fun PlaylistContent(request: PlaylistRequest) {
                 val loaded = withContext(Dispatchers.IO) {
                     val playlist = localStore.playlists().firstOrNull { it.id == request.playlistId }
                     val songs = playlist?.let { localStore.localSongsForPlaylist(it) }.orEmpty()
-                    playlist to songs
+                    val addedAt = if (playlist == null) emptyMap() else localPlaylistAddedAt(playlist, songs)
+                    Triple(playlist, songs, addedAt)
                 }
                 val playlist = loaded.first
                 val songs = loaded.second
@@ -401,11 +538,17 @@ private fun PlaylistContent(request: PlaylistRequest) {
                         ),
                     )
                 }
+                if (playlist != null) {
+                    arrangementTracks = songs.map { it.toHyperSonaTrack() }
+                    arrangementFallback = loaded.third
+                }
             }
             is PlaylistRequest.Aggregate -> {
                 val loaded = withContext(Dispatchers.IO) {
                     val playlist = aggregateStore.playlist(request.playlistId)
-                    playlist to playlist?.tracks.orEmpty()
+                    val tracks = playlist?.tracks.orEmpty()
+                    val addedAt = if (playlist == null) emptyMap() else aggregatePlaylistAddedAt(playlist, tracks)
+                    Triple(playlist, tracks, addedAt)
                 }
                 val playlist = loaded.first
                 val tracks = loaded.second
@@ -421,9 +564,55 @@ private fun PlaylistContent(request: PlaylistRequest) {
                     }
                 }
                 result = aggregateResult(playlist)
+                if (playlist != null) {
+                    arrangementTracks = tracks.map { it.track }
+                    arrangementFallback = loaded.third
+                }
             }
         }
+        val tracksForArrangement = arrangementTracks
+        if (arrangementEnabled && tracksForArrangement != null) {
+            val next = withContext(Dispatchers.IO) {
+                val stored = arrangementStore.load(arrangementKey)
+                val reconciled = reconcilePlaylistArrangement(
+                    stored = stored,
+                    tracks = tracksForArrangement,
+                    fallbackAddedAt = arrangementFallback,
+                    nowMs = System.currentTimeMillis(),
+                )
+                if (reconciled != stored) arrangementStore.save(arrangementKey, reconciled)
+                reconciled
+            }
+            arrangement = next
+        } else if (!arrangementEnabled) {
+            arrangement = PlaylistArrangement()
+            withContext(Dispatchers.IO) { arrangementStore.delete(arrangementKey) }
+        }
         loading = false
+    }
+
+    val sourceTracks = when {
+        isLocal -> localSongs.map { it.toHyperSonaTrack() }
+        isAggregate -> aggregateTracks.map { it.track }
+        else -> (result as? DynamicPlaylistResult.Available)?.playlist?.tracks.orEmpty()
+    }
+    val displayedTracks = remember(sourceTracks, arrangement, arrangementEnabled) {
+        if (arrangementEnabled) arrangePlaylistTracks(sourceTracks, arrangement) else sourceTracks
+    }
+    val orderedLocalSongs = remember(displayedTracks, localSongs) {
+        val byId = localSongs.associateBy { it.id }
+        displayedTracks.mapNotNull { byId[it.id] }
+    }
+    val orderedAggregateTracks = remember(displayedTracks, aggregateTracks) {
+        val byId = aggregateTracks.associateBy { it.track.id }
+        displayedTracks.mapNotNull { byId[it.id] }
+    }
+    val aggregateProviderLabels = remember(isAggregate, displayedTracks, aggregateTracks) {
+        if (!isAggregate) return@remember null
+        val byId = aggregateTracks.associateBy { it.track.id }
+        displayedTracks.associate { track ->
+            track.id to providerLabel(byId[track.id]?.provider ?: HyperSonaProvider.KUGOU)
+        }
     }
 
     fun playRemoteTracks(tracks: List<HyperSonaTrack>, startIndex: Int) {
@@ -437,19 +626,19 @@ private fun PlaylistContent(request: PlaylistRequest) {
     }
 
     fun playLocalTracks(startIndex: Int) {
-        if (localSongs.isEmpty()) return
+        if (orderedLocalSongs.isEmpty()) return
         scope.launch {
-            val ok = playLocalSongs(context, localSongs, startIndex)
+            val ok = playLocalSongs(context, orderedLocalSongs, startIndex)
             if (ok) context.startActivity(Intent(context, MusicPlayerActivity::class.java))
             else context.showToast("无法播放本地歌曲")
         }
     }
 
     fun playAggregateTracks(startIndex: Int) {
-        if (aggregateTracks.isEmpty()) return
-        val queue = aggregateTracks.map { entry -> MusicQueueItem(entry.provider, entry.track, url = "") }
-        val requestedKey = aggregateTracks.getOrNull(startIndex)?.key
-        val queueIndex = aggregateTracks.indexOfFirst { it.key == requestedKey }.coerceAtLeast(0)
+        if (orderedAggregateTracks.isEmpty()) return
+        val queue = orderedAggregateTracks.map { entry -> MusicQueueItem(entry.provider, entry.track, url = "") }
+        val requestedKey = orderedAggregateTracks.getOrNull(startIndex)?.key
+        val queueIndex = orderedAggregateTracks.indexOfFirst { it.key == requestedKey }.coerceAtLeast(0)
         MusicPlayback.playQueue(context, queue, queueIndex)
         context.startActivity(Intent(context, MusicPlayerActivity::class.java))
     }
@@ -489,6 +678,10 @@ private fun PlaylistContent(request: PlaylistRequest) {
                     localPlaylist = playlist
                     localSongs = songs
                     selectedSongIds = selectedSongIds - pending.ids
+                    reconcileTracks(
+                        songs.map { it.toHyperSonaTrack() },
+                        playlist?.let { localPlaylistAddedAt(it, songs) }.orEmpty(),
+                    )
                     result = if (playlist == null) {
                         DynamicPlaylistResult.Failed("歌单不存在或已被删除")
                     } else {
@@ -525,6 +718,10 @@ private fun PlaylistContent(request: PlaylistRequest) {
                     aggregatePlaylist = playlist
                     aggregateTracks = tracks
                     selectedSongIds = selectedSongIds - pending.ids
+                    reconcileTracks(
+                        tracks.map { it.track },
+                        playlist?.let { aggregatePlaylistAddedAt(it, tracks) }.orEmpty(),
+                    )
                     result = aggregateResult(playlist)
                     if (tracks.isEmpty()) {
                         editing = false
@@ -564,6 +761,7 @@ private fun PlaylistContent(request: PlaylistRequest) {
                                 current.playlist.copy(tracks = remaining),
                             )
                             selectedSongIds = selectedSongIds - outcome.removedIds
+                            reconcileTracks(remaining)
                             if (remaining.isEmpty()) {
                                 editing = false
                                 selectedSongIds = emptySet()
@@ -600,6 +798,7 @@ private fun PlaylistContent(request: PlaylistRequest) {
     }
     val pageSubtitle = when {
         editing -> "已选 ${selectedSongIds.size} 首"
+        batchEditing -> "分批管理 · 拖动排序"
         request is PlaylistRequest.Shortcut -> providerLabel(request.provider)
         request is PlaylistRequest.Remote -> providerLabel(request.provider)
         request is PlaylistRequest.Aggregate -> "本地聚合歌单 · ${aggregateTracks.size} 首"
@@ -689,11 +888,13 @@ private fun PlaylistContent(request: PlaylistRequest) {
                     deletingPlaylist = true
                     scope.launch {
                         val removed = withContext(Dispatchers.IO) {
-                            when (request) {
+                            val ok = when (request) {
                                 is PlaylistRequest.Aggregate -> aggregateStore.deletePlaylist(request.playlistId)
                                 is PlaylistRequest.Local -> localStore.deletePlaylist(request.playlistId)
                                 else -> false
                             }
+                            if (ok) arrangementStore.delete(arrangementKey)
+                            ok
                         }
                         deletingPlaylist = false
                         confirmDeletePlaylist = false
@@ -735,25 +936,39 @@ private fun PlaylistContent(request: PlaylistRequest) {
             ) {
                 TeakTopGlassButton(
                     onClick = {
-                        if (editing) exitEdit() else (context as? android.app.Activity)?.finish()
+                        when {
+                            editing -> exitEdit()
+                            batchEditing -> exitBatchEditing()
+                            else -> (context as? android.app.Activity)?.finish()
+                        }
                     },
                     modifier = Modifier.semantics {
-                        contentDescription = if (editing) "退出编辑" else "返回歌单列表"
+                        contentDescription = when {
+                            editing -> "退出编辑"
+                            batchEditing -> "退出分批管理"
+                            else -> "返回歌单列表"
+                        }
                     },
                 ) {
                     AppGlyph(
-                        if (editing) teakIcons.Close else teakIcons.ChevronBackward,
+                        if (editing || batchEditing) teakIcons.Close else teakIcons.ChevronBackward,
                         teakGlassGlyphColor(),
                         size = 20.dp,
                     )
                 }
                 Column(Modifier.weight(1f).padding(start = 12.dp)) {
                     TeakLargeTitle(pageTitle)
-                    Text(pageSubtitle, color = MiuixTheme.colorScheme.onBackgroundVariant, fontSize = 12.sp)
+                    AnimatedContent(
+                        targetState = pageSubtitle,
+                        transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+                        label = "playlist_subtitle",
+                    ) { subtitle ->
+                        Text(subtitle, color = MiuixTheme.colorScheme.onBackgroundVariant, fontSize = 12.sp)
+                    }
                 }
-                if (editing) {
+                if (editing || batchEditing) {
                     TeakSlotButton(
-                        onClick = ::exitEdit,
+                        onClick = { if (editing) exitEdit() else exitBatchEditing() },
                         minWidth = 1.dp,
                         minHeight = 36.dp,
                         insideMargin = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
@@ -774,7 +989,7 @@ private fun PlaylistContent(request: PlaylistRequest) {
                         Text("导出 JSON", fontSize = 13.sp, maxLines = 1)
                     }
                 }
-                if (!editing && (isLocal || isAggregate)) {
+                if (!editing && !batchEditing && (isLocal || isAggregate)) {
                     TeakTopGlassButton(
                         onClick = { confirmDeletePlaylist = true },
                         modifier = Modifier.semantics { contentDescription = "删除歌单" },
@@ -801,17 +1016,18 @@ private fun PlaylistContent(request: PlaylistRequest) {
                     DynamicPlaylistResult.NotImplemented -> PlaylistStatus("此平台暂未提供该歌单接口")
                     is DynamicPlaylistResult.Failed -> PlaylistFailure(loaded.message) { trigger++ }
                     is DynamicPlaylistResult.Available -> {
-                        val tracks = loaded.playlist.tracks
                         val callbacks = PlaylistTrackCallbacks(
                             onPlay = { index ->
                                 when {
                                     isAggregate -> playAggregateTracks(index)
                                     isLocal -> playLocalTracks(index)
-                                    else -> playRemoteTracks(tracks, index)
+                                    else -> playRemoteTracks(displayedTracks, index)
                                 }
                             },
                             onLongPress = { track ->
-                                if (canEdit) {
+                                if (batchEditing) {
+                                    // Batch editing owns row gestures; long press is ignored there.
+                                } else if (canEdit) {
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     editing = true
                                     selectedSongIds = selectedSongIds + track.id
@@ -839,24 +1055,81 @@ private fun PlaylistContent(request: PlaylistRequest) {
                             },
                         )
                         PlaylistTracks(
-                            playlist = loaded.playlist,
+                            playlist = loaded.playlist.copy(tracks = displayedTracks),
                             coverUrl = firstCover,
-                            editable = canEdit,
-                            showMore = canShare,
-                            editing = editing,
-                            selectedIds = selectedSongIds,
-                            openSwipeTrackId = openSwipeTrackId,
+                            ui = PlaylistTracksUi(
+                                editable = canEdit,
+                                showMore = canShare,
+                                editing = editing,
+                                batchEditing = batchEditing && arrangementEnabled,
+                                arrangementEnabled = arrangementEnabled,
+                                selectedIds = selectedSongIds,
+                                openSwipeTrackId = openSwipeTrackId,
+                                addingSongs = loading,
+                                providerLabels = aggregateProviderLabels,
+                            ),
+                            arrangement = arrangement,
                             callbacks = callbacks,
-                            onPlayAll = {
-                                when {
-                                    isAggregate -> playAggregateTracks(0)
-                                    isLocal -> playLocalTracks(0)
-                                    else -> playRemoteTracks(tracks, 0)
-                                }
-                            },
-                            onAddSongs = if (isLocal) ({ localPicker.launch(arrayOf("audio/*")) }) else null,
-                            addingSongs = loading,
-                            providerLabels = if (isAggregate) aggregateTracks.map { providerLabel(it.provider) } else null,
+                            sectionActions = PlaylistSectionActions(
+                                onPlayAll = {
+                                    when {
+                                        isAggregate -> playAggregateTracks(0)
+                                        isLocal -> playLocalTracks(0)
+                                        else -> playRemoteTracks(displayedTracks, 0)
+                                    }
+                                },
+                                onAddSongs = if (isLocal) ({ localPicker.launch(arrayOf("audio/*")) }) else null,
+                                onOpenSort = { sortSheetVisible = true },
+                            ),
+                            batchActions = PlaylistBatchEditorCallbacks(
+                                onRename = { renameBatchId = it },
+                                onEditMode = { batchModeTargetId = it },
+                                onMergePrevious = { batchId ->
+                                    updateArrangement(mergePlaylistBatchWithPrevious(arrangement, batchId, sourceTracks))
+                                },
+                                onSelectBatch = { batchId ->
+                                    val keys = arrangement.batches
+                                        .firstOrNull { it.id == batchId }
+                                        ?.trackKeys
+                                        .orEmpty()
+                                        .toSet()
+                                    val selected = sourceTracks
+                                        .filter { it.id in keys }
+                                        .mapTo(mutableSetOf()) { it.id }
+                                    batchEditing = false
+                                    renameBatchId = null
+                                    batchModeTargetId = null
+                                    sortSheetVisible = false
+                                    editing = true
+                                    selectedSongIds = selected
+                                    openSwipeTrackId = null
+                                    pendingDelete = null
+                                },
+                                onMoveBatchTo = { batchId, targetIndex ->
+                                    val index = arrangement.batches.indexOfFirst { it.id == batchId }
+                                    if (index >= 0 && targetIndex in arrangement.batches.indices && index != targetIndex) {
+                                        updateArrangement(movePlaylistBatch(arrangement, index, targetIndex))
+                                    }
+                                },
+                                onMoveBatchStep = { batchId, direction ->
+                                    val index = arrangement.batches.indexOfFirst { it.id == batchId }
+                                    val target = index + direction
+                                    if (index >= 0 && target in arrangement.batches.indices) {
+                                        updateArrangement(movePlaylistBatch(arrangement, index, target))
+                                    }
+                                },
+                                onMoveTrackBy = { batchId, trackId, direction ->
+                                    updateArrangement(
+                                        movePlaylistTrackInBatchBy(arrangement, batchId, trackId, direction, sourceTracks),
+                                    )
+                                },
+                                onBeginTrackDrag = { batchId ->
+                                    updateArrangement(ensurePlaylistBatchCustom(arrangement, batchId, sourceTracks))
+                                },
+                                onSplit = { batchId, boundary ->
+                                    updateArrangement(splitPlaylistBatch(arrangement, batchId, boundary, sourceTracks))
+                                },
+                            ),
                         )
                     }
                 }
@@ -865,11 +1138,7 @@ private fun PlaylistContent(request: PlaylistRequest) {
         }
         }
 
-                val editableTracks = if (isLocal) {
-                    localSongs.map { it.toHyperSonaTrack() }
-                } else {
-                    (result as? DynamicPlaylistResult.Available)?.playlist?.tracks.orEmpty()
-                }
+                val editableTracks = displayedTracks
                 val allSelected = editableTracks.isNotEmpty() && selectedSongIds.size >= editableTracks.size
                 AnimatedVisibility(
                     visible = canEdit && editing,
@@ -883,9 +1152,10 @@ private fun PlaylistContent(request: PlaylistRequest) {
                         totalCount = editableTracks.size,
                         allSelected = allSelected,
                         showFavorite = canShare && !isLocal,
-                        onToggleSelectAll = {
-                            selectedSongIds = if (allSelected) emptySet() else editableTracks.mapTo(mutableSetOf()) { it.id }
+                        onSelectAll = {
+                            selectedSongIds = editableTracks.mapTo(mutableSetOf()) { it.id }
                         },
+                        onSelectNone = { selectedSongIds = emptySet() },
                         onFavorite = {
                             val targets = editableTracks.filter { it.id in selectedSongIds }
                             if (targets.isNotEmpty()) addToPlaylistTracks = targets
@@ -900,6 +1170,49 @@ private fun PlaylistContent(request: PlaylistRequest) {
                     tracks = addToPlaylistTracks,
                     onDismiss = { addToPlaylistTracks = null },
                 )
+                PlaylistSortSheet(
+                    visible = sortSheetVisible,
+                    arrangement = arrangement,
+                    trackCount = sourceTracks.size,
+                    onDismiss = { sortSheetVisible = false },
+                    onSelectAllMode = { mode ->
+                        updateArrangement(setPlaylistAllBatchesMode(arrangement, mode, sourceTracks))
+                    },
+                    onEnterBatchEditing = {
+                        sortSheetVisible = false
+                        exitEdit()
+                        batchEditing = true
+                    },
+                    onReset = {
+                        updateArrangement(resetPlaylistArrangement(sourceTracks, arrangement))
+                        context.showToast("已恢复默认排序与分批")
+                    },
+                )
+                val batchModeTarget = arrangement.batches.firstOrNull { it.id == batchModeTargetId }
+                PlaylistBatchModeSheet(
+                    visible = batchModeTarget != null,
+                    batchName = batchModeTarget?.name.orEmpty(),
+                    selectedMode = batchModeTarget?.mode ?: PlaylistSortMode.CUSTOM,
+                    onDismiss = { batchModeTargetId = null },
+                    onSelect = { mode ->
+                        batchModeTargetId?.let { id ->
+                            updateArrangement(setPlaylistBatchMode(arrangement, id, mode, sourceTracks))
+                            batchModeTargetId = null
+                        }
+                    },
+                )
+                val renameTarget = arrangement.batches.firstOrNull { it.id == renameBatchId }
+                PlaylistBatchRenameSheet(
+                    visible = renameTarget != null,
+                    initialName = renameTarget?.name.orEmpty(),
+                    onDismiss = { renameBatchId = null },
+                    onSave = { name ->
+                        renameBatchId?.let { id ->
+                            updateArrangement(renamePlaylistBatch(arrangement, id, name))
+                            renameBatchId = null
+                        }
+                    },
+                )
             }
         }
     }
@@ -908,92 +1221,438 @@ private fun PlaylistContent(request: PlaylistRequest) {
 private fun PlaylistTracks(
     playlist: DynamicPlaylist,
     coverUrl: String?,
-    editable: Boolean,
-    showMore: Boolean,
-    editing: Boolean,
-    selectedIds: Set<String>,
-    openSwipeTrackId: String?,
+    ui: PlaylistTracksUi,
+    arrangement: PlaylistArrangement,
     callbacks: PlaylistTrackCallbacks,
-    onPlayAll: () -> Unit,
-    onAddSongs: (() -> Unit)? = null,
-    addingSongs: Boolean = false,
-    providerLabels: List<String>? = null,
+    sectionActions: PlaylistSectionActions,
+    batchActions: PlaylistBatchEditorCallbacks,
 ) {
     val tracks = playlist.tracks
-    val trackKeys = remember(tracks) {
-        val seen = mutableMapOf<String, Int>()
-        tracks.map { track ->
-            val count = seen.getOrDefault(track.id, 0)
-            seen[track.id] = count + 1
-            if (count == 0) track.id else "${track.id}#$count"
+    val batches = remember(tracks, arrangement) { resolvePlaylistBatches(tracks, arrangement) }
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val gapPx = with(density) { 8.dp.toPx() }
+    val songHeightPx = with(density) { 66.dp.toPx() }
+    val headerHeightPx = with(density) { PlaylistBatchHeaderHeight.toPx() }
+    val splitHeightPx = with(density) { PlaylistSplitPointHeight.toPx() }
+    val edgeZonePx = with(density) { 48.dp.toPx() }
+    val minScrollStepPx = with(density) { 8.dp.toPx() }
+    val maxScrollStepPx = with(density) { 22.dp.toPx() }
+    var draggingBatchId by remember { mutableStateOf<String?>(null) }
+    var dragOffset by remember { mutableFloatStateOf(0f) }
+    var dragPointerRootY by remember { mutableFloatStateOf(0f) }
+    var dragTargetIndex by remember { mutableIntStateOf(0) }
+    var railSelectedBatchId by remember { mutableStateOf<String?>(null) }
+    var railFrozenDistances by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var listTopRoot by remember { mutableFloatStateOf(0f) }
+    var listHeightPx by remember { mutableFloatStateOf(0f) }
+    var autoScrollJob by remember { mutableStateOf<Job?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose { autoScrollJob?.cancel() }
+    }
+
+    fun batchContentHeight(entry: ResolvedPlaylistBatch): Float {
+        val count = entry.tracks.size
+        val splitCount = (count - 1).coerceAtLeast(0)
+        val itemCount = 1 + count + splitCount
+        return headerHeightPx + count * songHeightPx + splitCount * splitHeightPx + (itemCount - 1) * gapPx
+    }
+
+    fun dropTargetIndex(
+        entries: List<ResolvedPlaylistBatch>,
+        fromIndex: Int,
+        offset: Float,
+    ): Int {
+        if (entries.isEmpty()) return 0
+        val heights = entries.map(::batchContentHeight)
+        var startOffset = 0f
+        for (index in 0 until fromIndex) startOffset += heights[index] + gapPx
+        var cursor = 0f
+        var target = 0
+        val visualTop = startOffset + offset
+        entries.forEachIndexed { index, _ ->
+            if (index != fromIndex) {
+                val center = cursor + heights[index] / 2f
+                if (center < visualTop) target++
+                cursor += heights[index] + gapPx
+            }
+        }
+        return target.coerceIn(0, entries.size - 1)
+    }
+
+    fun updateDragTarget(newTarget: Int) {
+        val previous = dragTargetIndex
+        if (newTarget == previous) return
+        dragTargetIndex = newTarget
+        val steps = abs(newTarget - previous).coerceIn(1, 4)
+        repeat(steps) {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         }
     }
+
+    fun refreshDragTarget() {
+        val draggedId = draggingBatchId ?: return
+        val entries = resolvePlaylistBatches(playlist.tracks, arrangement)
+        val fromIndex = entries.indexOfFirst { it.batch.id == draggedId }
+        if (fromIndex >= 0) updateDragTarget(dropTargetIndex(entries, fromIndex, dragOffset))
+    }
+
+    fun startAutoScroll() {
+        autoScrollJob?.cancel()
+        autoScrollJob = scope.launch {
+            while (isActive && draggingBatchId != null) {
+                val pointer = dragPointerRootY
+                val overTop = (listTopRoot + edgeZonePx) - pointer
+                val overBottom = pointer - (listTopRoot + listHeightPx - edgeZonePx)
+                val step = when {
+                    overTop > 0f -> -minOf(maxScrollStepPx, minScrollStepPx + overTop * 0.25f)
+                    overBottom > 0f -> minOf(maxScrollStepPx, minScrollStepPx + overBottom * 0.25f)
+                    else -> 0f
+                }
+                if (step != 0f) {
+                    val consumed = listState.scrollBy(step)
+                    if (consumed != 0f) {
+                        dragOffset += consumed
+                        refreshDragTarget()
+                    }
+                }
+                withFrameNanos { }
+            }
+        }
+    }
+
+    fun startBatchDrag(batchId: String, pointerRootY: Float) {
+        railSelectedBatchId = null
+        railFrozenDistances = emptyMap()
+        val entries = resolvePlaylistBatches(playlist.tracks, arrangement)
+        dragTargetIndex = entries.indexOfFirst { it.batch.id == batchId }.coerceAtLeast(0)
+        draggingBatchId = batchId
+        dragOffset = 0f
+        dragPointerRootY = pointerRootY
+        startAutoScroll()
+    }
+
+    fun updateBatchDrag(deltaY: Float) {
+        if (draggingBatchId == null) return
+        dragOffset += deltaY
+        dragPointerRootY += deltaY
+        refreshDragTarget()
+    }
+
+    fun finishBatchDrag() {
+        val draggedId = draggingBatchId
+        autoScrollJob?.cancel()
+        autoScrollJob = null
+        if (draggedId != null) {
+            val entries = resolvePlaylistBatches(playlist.tracks, arrangement)
+            val fromIndex = entries.indexOfFirst { it.batch.id == draggedId }
+            if (fromIndex >= 0) {
+                val targetIndex = dropTargetIndex(entries, fromIndex, dragOffset)
+                if (targetIndex != fromIndex) {
+                    batchActions.onMoveBatchTo(draggedId, targetIndex)
+                }
+            }
+        }
+        draggingBatchId = null
+        dragOffset = 0f
+        dragPointerRootY = 0f
+        dragTargetIndex = 0
+    }
+
+    val headerShown = ui.batchEditing || batches.size > 1
+    val batchHeaderItemIndices = remember(batches, ui.batchEditing) {
+        buildList {
+            if (headerShown) {
+                var cursor = 2
+                batches.forEach { entry ->
+                    add(cursor)
+                    cursor += 1
+                    cursor += entry.tracks.size
+                    if (ui.batchEditing) cursor += (entry.tracks.size - 1).coerceAtLeast(0)
+                }
+            }
+        }
+    }
+    val scrollActiveIndex = if (batchHeaderItemIndices.isEmpty()) {
+        0
+    } else {
+        val first = listState.firstVisibleItemIndex
+        batchHeaderItemIndices.indexOfLast { it <= first }.coerceAtLeast(0)
+    }
+    val railBaseActiveIndex = if (draggingBatchId != null) dragTargetIndex else scrollActiveIndex
+    val railSelectedIndex = railSelectedBatchId?.let { id ->
+        batches.indexOfFirst { it.batch.id == id }.takeIf { it >= 0 }
+    }
+    val railLengthIndex = railSelectedIndex ?: railBaseActiveIndex
+    val railSelectedName = railSelectedBatchId?.let { id ->
+        batches.firstOrNull { it.batch.id == id }?.batch?.name
+    }
+    val railLabelName = railSelectedName ?: draggingBatchId?.let { id ->
+        batches.firstOrNull { it.batch.id == id }?.batch?.name
+    }
+    val railFrozen = if (railSelectedBatchId != null) railFrozenDistances else null
+    val showRail = ui.arrangementEnabled && tracks.isNotEmpty() && (ui.batchEditing || batches.size > 1)
+    val contentEndPadding by animateDpAsState(
+        targetValue = if (showRail) 46.dp else 16.dp,
+        animationSpec = tween(220),
+        label = "playlist_content_end",
+    )
     val bottomPadding by animateDpAsState(
-        targetValue = if (editing) 112.dp else 30.dp,
+        targetValue = if (ui.editing || ui.batchEditing) 136.dp else 30.dp,
         animationSpec = tween(220),
         label = "playlist_bottom_padding",
     )
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = bottomPadding),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        item(key = "playlist_header") {
-            PlaylistHeader(playlist, coverUrl, onPlayAll, onAddSongs, addingSongs, editing)
-        }
-        if (tracks.isEmpty()) {
-            item(key = "playlist_empty") {
-                PlaylistStatus(if (onAddSongs != null) "歌单暂无歌曲，点击「添加歌曲」从系统文件选择器导入" else "歌单暂无歌曲")
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize().onGloballyPositioned { coordinates ->
+                listTopRoot = coordinates.positionInRoot().y
+                listHeightPx = coordinates.size.height.toFloat()
+            },
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = contentEndPadding,
+                top = 4.dp,
+                bottom = bottomPadding,
+            ),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            item(key = "playlist_header") {
+                PlaylistHeader(
+                    playlist = playlist,
+                    coverUrl = coverUrl,
+                    onPlayAll = sectionActions.onPlayAll,
+                    onAddSongs = sectionActions.onAddSongs,
+                    addingSongs = ui.addingSongs,
+                    editing = ui.editing,
+                    batchEditing = ui.batchEditing,
+                )
             }
-        } else {
-            item(key = "track_section") {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(start = 4.dp, top = 8.dp, bottom = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        if (editing && editable) "编辑歌曲" else "歌曲",
-                        color = MiuixTheme.colorScheme.onBackground,
-                        fontSize = 16.sp,
-                    )
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        if (editing && editable) "已选 ${selectedIds.size}/${tracks.size}" else "${tracks.size} 首",
-                        color = MiuixTheme.colorScheme.onBackgroundVariant,
-                        fontSize = 12.sp,
+            if (tracks.isEmpty()) {
+                item(key = "playlist_empty") {
+                    PlaylistStatus(if (sectionActions.onAddSongs != null) "歌单暂无歌曲，点击「添加歌曲」从系统文件选择器导入" else "歌单暂无歌曲")
+                }
+            } else {
+                item(key = "track_section") {
+                    PlaylistTracksSectionHeader(
+                        ui = ui,
+                        arrangement = arrangement,
+                        batchCount = batches.size,
+                        trackCount = tracks.size,
+                        onOpenSort = sectionActions.onOpenSort,
                     )
                 }
-            }
-            itemsIndexed(
-                items = tracks,
-                key = { index, _ -> trackKeys.getOrElse(index) { index.toString() } },
-            ) { index, track ->
-                val selected = editing && track.id in selectedIds
-                PlaylistTrackRow(
-                    index = index + 1,
-                    track = track,
-                    editable = editable,
-                    editing = editing,
-                    selected = selected,
-                    swipeOpen = openSwipeTrackId == track.id,
-                    showMore = showMore && !editing,
-                    providerLabel = providerLabels?.getOrNull(index),
-                    modifier = Modifier.animateItem(
-                        fadeInSpec = tween(200),
-                        placementSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                        fadeOutSpec = tween(160),
-                    ),
-                    onClick = {
-                        if (openSwipeTrackId != null) {
-                            callbacks.onSwipeOpenChange(openSwipeTrackId, false)
-                            return@PlaylistTrackRow
+                batches.forEachIndexed { batchIndex, resolved ->
+                    val dragged = draggingBatchId == resolved.batch.id
+                    if (ui.batchEditing || batches.size > 1) {
+                        item(key = "batch_header_${resolved.batch.id}") {
+                            PlaylistBatchHeader(
+                                batch = resolved.batch,
+                                batchIndex = batchIndex,
+                                trackCount = resolved.tracks.size,
+                                actions = PlaylistBatchHeaderActions(
+                                    onRename = { batchActions.onRename(resolved.batch.id) },
+                                    onEditMode = { batchActions.onEditMode(resolved.batch.id) },
+                                    onMergePrevious = { batchActions.onMergePrevious(resolved.batch.id) },
+                                    onSelectAll = { batchActions.onSelectBatch(resolved.batch.id) },
+                                    onDragStart = { pointerRootY -> startBatchDrag(resolved.batch.id, pointerRootY) },
+                                    onDrag = { deltaY -> updateBatchDrag(deltaY) },
+                                    onDragEnd = { finishBatchDrag() },
+                                ),
+                                managing = ui.batchEditing,
+                                dragging = dragged,
+                                selectable = ui.editable,
+                                modifier = Modifier.animateItem(
+                                    fadeInSpec = tween(200),
+                                    placementSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                    fadeOutSpec = tween(160),
+                                ).graphicsLayer {
+                                    translationY = if (draggingBatchId == resolved.batch.id) dragOffset else 0f
+                                }.zIndex(if (dragged) 1f else 0f),
+                            )
                         }
-                        if (editing) callbacks.onToggleSelect(track) else callbacks.onPlay(index)
-                    },
-                    onLongClick = { callbacks.onLongPress(track) },
-                    onSwipeOpenChange = { open -> callbacks.onSwipeOpenChange(track.id, open) },
-                    onDeleteClick = { callbacks.onSwipeDelete(track) },
-                    onMoreClick = { callbacks.onMore(track) },
+                    }
+                    resolved.tracks.forEachIndexed { trackIndex, track ->
+                        val globalIndex = resolved.startIndex + trackIndex
+                        val selected = ui.editing && track.id in ui.selectedIds
+                        item(key = "track:${resolved.batch.id}:${track.id}") {
+                            PlaylistTrackRow(
+                                index = globalIndex + 1,
+                                track = track,
+                                editable = ui.editable && !ui.batchEditing,
+                                editing = ui.editing,
+                                selected = selected,
+                                swipeOpen = !ui.batchEditing && ui.openSwipeTrackId == track.id,
+                                showMore = ui.showMore && !ui.editing && !ui.batchEditing,
+                                providerLabel = ui.providerLabels?.get(track.id),
+                                drag = if (ui.batchEditing) {
+                                    PlaylistTrackDrag(
+                                        batchId = resolved.batch.id,
+                                        onBegin = { batchActions.onBeginTrackDrag(resolved.batch.id) },
+                                        onMoveBy = { direction ->
+                                            batchActions.onMoveTrackBy(resolved.batch.id, track.id, direction)
+                                        },
+                                    )
+                                } else null,
+                                modifier = Modifier.animateItem(
+                                    fadeInSpec = tween(200),
+                                    placementSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                    fadeOutSpec = tween(160),
+                                ).graphicsLayer {
+                                    translationY = if (draggingBatchId == resolved.batch.id) dragOffset else 0f
+                                }.zIndex(if (dragged) 1f else 0f),
+                                onClick = {
+                                    if (ui.openSwipeTrackId != null && !ui.batchEditing) {
+                                        callbacks.onSwipeOpenChange(ui.openSwipeTrackId, false)
+                                        return@PlaylistTrackRow
+                                    }
+                                    when {
+                                        ui.editing -> callbacks.onToggleSelect(track)
+                                        ui.batchEditing -> Unit
+                                        else -> callbacks.onPlay(globalIndex)
+                                    }
+                                },
+                                onLongClick = { if (!ui.batchEditing) callbacks.onLongPress(track) },
+                                onSwipeOpenChange = { open -> callbacks.onSwipeOpenChange(track.id, open) },
+                                onDeleteClick = { callbacks.onSwipeDelete(track) },
+                                onMoreClick = { callbacks.onMore(track) },
+                            )
+                        }
+                        if (ui.batchEditing && trackIndex < resolved.tracks.lastIndex) {
+                            item(key = "split:${resolved.batch.id}:$trackIndex") {
+                                PlaylistSplitPointRow(
+                                    onClick = { batchActions.onSplit(resolved.batch.id, trackIndex + 1) },
+                                    modifier = Modifier.animateItem(
+                                        fadeInSpec = tween(180),
+                                        placementSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                        fadeOutSpec = tween(140),
+                                    ).graphicsLayer {
+                                        translationY = if (draggingBatchId == resolved.batch.id) dragOffset else 0f
+                                    }.zIndex(if (dragged) 1f else 0f),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (showRail) {
+            PlaylistBatchRail(
+                batchIds = batches.map { it.batch.id },
+                activeIndex = railLengthIndex,
+                selectedBatchId = railSelectedBatchId,
+                frozenDistances = railFrozen,
+                labelName = railLabelName,
+                onJump = { index ->
+                    railSelectedBatchId = null
+                    railFrozenDistances = emptyMap()
+                    val target = batchHeaderItemIndices.getOrNull(index)
+                    if (target != null) {
+                        scope.launch { listState.animateScrollToItem(target) }
+                    }
+                },
+                onSwipeSelect = { index ->
+                    batches.getOrNull(index)?.let { entry ->
+                        railFrozenDistances = batches.mapIndexed { i, item ->
+                            item.batch.id to abs(i - index)
+                        }.toMap()
+                        railSelectedBatchId = entry.batch.id
+                    }
+                },
+                onSelectedDragStep = { direction ->
+                    railSelectedBatchId?.let { id ->
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        batchActions.onMoveBatchStep(id, direction)
+                    }
+                },
+                onSelectedTap = {
+                    railSelectedBatchId = null
+                    railFrozenDistances = emptyMap()
+                },
+                modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(240.dp).padding(end = 4.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlaylistTracksSectionHeader(
+    ui: PlaylistTracksUi,
+    arrangement: PlaylistArrangement,
+    batchCount: Int,
+    trackCount: Int,
+    onOpenSort: () -> Unit,
+) {
+    val colors = MiuixTheme.colorScheme
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 4.dp, top = 8.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                when {
+                    ui.batchEditing -> "分批管理"
+                    ui.editing && ui.editable -> "编辑歌曲"
+                    else -> "歌曲"
+                },
+                color = colors.onBackground,
+                fontSize = 16.sp,
+            )
+            if (ui.batchEditing) {
+                Text(
+                    "长按分割线拖整批 · 左滑右侧长杠选中后拖动插入 · 点「+」分段",
+                    color = colors.onBackgroundVariant,
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            } else if (ui.arrangementEnabled) {
+                val modes = arrangement.batches.map { it.mode }.distinct()
+                val modeSummary = when {
+                    modes.size == 1 && modes.singleOrNull() != null -> modes.single().uiLabel()
+                    modes.size > 1 -> "混合排序"
+                    else -> PlaylistSortMode.CUSTOM.uiLabel()
+                }
+                Text(
+                    "$trackCount 首 · ${batchCount.coerceAtLeast(1)} 批 · $modeSummary",
+                    color = colors.onBackgroundVariant,
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        if (!ui.editing && !ui.batchEditing) {
+            if (ui.arrangementEnabled) {
+                TeakSlotButton(
+                    onClick = onOpenSort,
+                    minWidth = 1.dp,
+                    minHeight = 32.dp,
+                    insideMargin = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+                ) {
+                    AppGlyph(teakIcons.Tune, tint = LocalContentColor.current, size = 14.dp)
+                    Spacer(Modifier.width(5.dp))
+                    Text("排序与分批", fontSize = 12.sp)
+                }
+            } else {
+                Text(
+                    "$trackCount 首",
+                    color = colors.onBackgroundVariant,
+                    fontSize = 12.sp,
+                )
+            }
+        } else {
+            AnimatedContent(
+                targetState = if (ui.batchEditing) trackCount else ui.selectedIds.size,
+                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+                label = "playlist_section_count",
+            ) { count ->
+                Text(
+                    if (ui.batchEditing) "$count 首" else "已选 $count/$trackCount",
+                    color = colors.onBackgroundVariant,
+                    fontSize = 12.sp,
                 )
             }
         }
@@ -1008,6 +1667,7 @@ private fun PlaylistHeader(
     onAddSongs: (() -> Unit)?,
     addingSongs: Boolean,
     editing: Boolean,
+    batchEditing: Boolean,
 ) {
     val colors = MiuixTheme.colorScheme
     Column(
@@ -1050,26 +1710,29 @@ private fun PlaylistHeader(
             }
         }
         Spacer(Modifier.height(12.dp))
-        if (onAddSongs != null) {
-            AnimatedContent(
-                targetState = editing,
-                transitionSpec = {
-                    (fadeIn(tween(180)) + slideInHorizontally { width -> width / 6 }) togetherWith
-                        (fadeOut(tween(120)) + slideOutHorizontally { width -> -width / 6 })
-                },
-                label = "playlist_header_actions",
-            ) { isEditing ->
-                if (isEditing) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().height(42.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
-                    ) {
-                        AppGlyph(teakIcons.Delete, tint = colors.onBackgroundVariant, size = 16.dp)
-                        Spacer(Modifier.width(6.dp))
-                        Text("点击歌曲勾选 · 左滑单曲删除", color = colors.onBackgroundVariant, fontSize = 12.sp)
-                    }
-                } else {
+        val headerState = when {
+            batchEditing -> 2
+            editing -> 1
+            else -> 0
+        }
+        AnimatedContent(
+            targetState = headerState,
+            transitionSpec = {
+                (fadeIn(tween(180)) + slideInHorizontally { width -> width / 6 }) togetherWith
+                    (fadeOut(tween(120)) + slideOutHorizontally { width -> -width / 6 })
+            },
+            label = "playlist_header_actions",
+        ) { state ->
+            when (state) {
+                2 -> PlaylistHeaderHint(
+                    icon = teakIcons.More,
+                    text = "长按分割线拖整批 · 左滑右侧长杠选中后拖动插入 · 点「+」分段",
+                )
+                1 -> PlaylistHeaderHint(
+                    icon = if (onAddSongs != null) teakIcons.Delete else teakIcons.Playlist,
+                    text = if (onAddSongs != null) "点击歌曲勾选 · 左滑单曲删除" else "点击歌曲勾选 · 左滑删除 · 底部收藏/删除",
+                )
+                else -> if (onAddSongs != null) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1093,29 +1756,12 @@ private fun PlaylistHeader(
                             Text("添加歌曲", fontSize = 14.sp, maxLines = 1)
                         }
                     }
-                }
-            }
-        } else {
-            AnimatedContent(
-                targetState = editing,
-                transitionSpec = {
-                    (fadeIn(tween(180)) + slideInHorizontally { width -> width / 6 }) togetherWith
-                        (fadeOut(tween(120)) + slideOutHorizontally { width -> -width / 6 })
-                },
-                label = "playlist_header_remote_actions",
-            ) { isEditing ->
-                if (isEditing) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().height(42.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
-                    ) {
-                        AppGlyph(teakIcons.Playlist, tint = colors.onBackgroundVariant, size = 16.dp)
-                        Spacer(Modifier.width(6.dp))
-                        Text("点击歌曲勾选 · 左滑删除 · 底部收藏/删除", color = colors.onBackgroundVariant, fontSize = 12.sp)
-                    }
                 } else {
-                    TeakSlotButton(onClick = onPlayAll, enabled = playlist.tracks.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
+                    TeakSlotButton(
+                        onClick = onPlayAll,
+                        enabled = playlist.tracks.isNotEmpty(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         AppGlyph(teakIcons.Play, tint = LocalContentColor.current, size = 18.dp)
                         Spacer(Modifier.width(8.dp))
                         Text("播放全部", fontSize = 14.sp)
@@ -1123,6 +1769,20 @@ private fun PlaylistHeader(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PlaylistHeaderHint(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String) {
+    val colors = MiuixTheme.colorScheme
+    Row(
+        modifier = Modifier.fillMaxWidth().height(42.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        AppGlyph(icon, tint = colors.onBackgroundVariant, size = 16.dp)
+        Spacer(Modifier.width(6.dp))
+        Text(text, color = colors.onBackgroundVariant, fontSize = 12.sp, maxLines = 2)
     }
 }
 
@@ -1137,6 +1797,7 @@ private fun PlaylistTrackRow(
     swipeOpen: Boolean,
     showMore: Boolean,
     providerLabel: String? = null,
+    drag: PlaylistTrackDrag? = null,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
@@ -1145,9 +1806,21 @@ private fun PlaylistTrackRow(
     onMoreClick: () -> Unit,
 ) {
     val colors = MiuixTheme.colorScheme
+    val haptics = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val dragThresholdPx = with(density) { 68.dp.toPx() }
+    val latestDrag by rememberUpdatedState(drag)
+    var dragOffset by remember(track.id) { mutableFloatStateOf(0f) }
+    var dragAccumulated by remember(track.id) { mutableFloatStateOf(0f) }
+    var dragging by remember(track.id) { mutableStateOf(false) }
     val selectedColor = lerp(colors.surfaceContainer, colors.primary, 0.12f)
+    val draggingColor = lerp(colors.surfaceContainer, colors.primary, 0.08f)
     val background by animateColorAsState(
-        targetValue = if (selected) selectedColor else colors.surfaceContainer,
+        targetValue = when {
+            selected -> selectedColor
+            dragging -> draggingColor
+            else -> colors.surfaceContainer
+        },
         animationSpec = tween(180),
         label = "playlist_row_selection",
     )
@@ -1156,6 +1829,7 @@ private fun PlaylistTrackRow(
             modifier = rowModifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
                 .background(background)
                 .combinedClickable(
+                    enabled = drag == null,
                     onClick = onClick,
                     onLongClick = onLongClick,
                 )
@@ -1216,7 +1890,53 @@ private fun PlaylistTrackRow(
                     modifier = Modifier.padding(top = 3.dp),
                 )
             }
-            if (showMore) {
+            if (drag != null) {
+                Box(
+                    modifier = Modifier.size(40.dp).clip(RoundedCornerShape(12.dp))
+                        .semantics { contentDescription = "拖动歌曲 ${track.title}" }
+                        .pointerInput(drag.batchId, track.id) {
+                            detectDragGestures(
+                                onDragStart = {
+                                    dragging = true
+                                    dragAccumulated = 0f
+                                    dragOffset = 0f
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    latestDrag?.onBegin?.invoke()
+                                },
+                                onDragEnd = {
+                                    dragging = false
+                                    dragAccumulated = 0f
+                                    dragOffset = 0f
+                                },
+                                onDragCancel = {
+                                    dragging = false
+                                    dragAccumulated = 0f
+                                    dragOffset = 0f
+                                },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    dragAccumulated += dragAmount.y
+                                    while (dragAccumulated > dragThresholdPx) {
+                                        latestDrag?.onMoveBy?.invoke(1)
+                                        dragAccumulated -= dragThresholdPx
+                                    }
+                                    while (dragAccumulated < -dragThresholdPx) {
+                                        latestDrag?.onMoveBy?.invoke(-1)
+                                        dragAccumulated += dragThresholdPx
+                                    }
+                                    dragOffset = dragAccumulated
+                                },
+                            )
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AppGlyph(
+                        teakIcons.More,
+                        tint = if (dragging) colors.primary else colors.onBackgroundVariant,
+                        size = 20.dp,
+                    )
+                }
+            } else if (showMore) {
                 Box(
                     modifier = Modifier.size(36.dp).clip(CircleShape)
                         .clickable(onClick = onMoreClick),
@@ -1227,16 +1947,21 @@ private fun PlaylistTrackRow(
             }
         }
     }
+    val dragModifier = if (drag != null) {
+        modifier.graphicsLayer { translationY = dragOffset }
+    } else {
+        modifier
+    }
     if (editable) {
         SwipeRevealTrackRow(
             open = swipeOpen,
-            modifier = modifier,
+            modifier = dragModifier,
             onOpenChange = onSwipeOpenChange,
             onDeleteClick = onDeleteClick,
             content = rowContent,
         )
     } else {
-        Box(modifier) { rowContent(Modifier) }
+        Box(dragModifier) { rowContent(Modifier) }
     }
 }
 
@@ -1306,7 +2031,8 @@ private fun PlaylistEditBar(
     totalCount: Int,
     allSelected: Boolean,
     showFavorite: Boolean,
-    onToggleSelectAll: () -> Unit,
+    onSelectAll: () -> Unit,
+    onSelectNone: () -> Unit,
     onFavorite: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -1315,56 +2041,80 @@ private fun PlaylistEditBar(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(26.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
-                modifier = Modifier.clip(RoundedCornerShape(16.dp))
-                    .clickable(enabled = totalCount > 0, onClick = onToggleSelectAll)
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TeakCheckbox(
-                    state = if (allSelected) ToggleableState.On else ToggleableState.Off,
-                    onClick = null,
-                )
-                Spacer(Modifier.width(4.dp))
-                Text("全选", color = colors.onBackground, fontSize = 13.sp)
-            }
-            Spacer(Modifier.weight(1f))
-            Text("已选 $selectedCount 首", color = colors.onBackgroundVariant, fontSize = 13.sp)
-            Spacer(Modifier.width(8.dp))
-            if (showFavorite) {
                 TeakSlotButton(
-                    onClick = onFavorite,
-                    enabled = selectedCount > 0,
+                    onClick = onSelectAll,
+                    enabled = totalCount > 0 && !allSelected,
                     minWidth = 1.dp,
-                    minHeight = 40.dp,
-                    insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    minHeight = 36.dp,
+                    insideMargin = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                 ) {
-                    AppGlyph(teakIcons.Playlist, tint = LocalContentColor.current, size = 17.dp)
+                    AppGlyph(teakIcons.Ok, tint = LocalContentColor.current, size = 15.dp)
                     Spacer(Modifier.width(5.dp))
-                    Text("收藏", fontSize = 14.sp, maxLines = 1)
+                    Text("全选", fontSize = 13.sp)
                 }
                 Spacer(Modifier.width(8.dp))
+                TeakSlotButton(
+                    onClick = onSelectNone,
+                    enabled = selectedCount > 0,
+                    minWidth = 1.dp,
+                    minHeight = 36.dp,
+                    insideMargin = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    AppGlyph(teakIcons.Close, tint = LocalContentColor.current, size = 14.dp)
+                    Spacer(Modifier.width(5.dp))
+                    Text("全不选", fontSize = 13.sp)
+                }
+                Spacer(Modifier.weight(1f))
+                AnimatedContent(
+                    targetState = selectedCount,
+                    transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
+                    label = "playlist_selected_count",
+                ) { count ->
+                    Text("已选 $count 首", color = colors.onBackgroundVariant, fontSize = 13.sp)
+                }
             }
-            TeakSlotButton(
-                onClick = onDelete,
-                enabled = selectedCount > 0,
-                minWidth = 1.dp,
-                minHeight = 40.dp,
-                insideMargin = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                colors = ButtonDefaults.buttonColors(
-                    color = colors.error,
-                    disabledColor = colors.error.copy(alpha = 0.35f),
-                    contentColor = colors.onError,
-                    disabledContentColor = colors.onError.copy(alpha = 0.6f),
-                ),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                AppGlyph(teakIcons.Delete, tint = LocalContentColor.current, size = 17.dp)
-                Spacer(Modifier.width(6.dp))
-                Text("删除", fontSize = 14.sp, maxLines = 1)
+                if (showFavorite) {
+                    TeakSlotButton(
+                        onClick = onFavorite,
+                        enabled = selectedCount > 0,
+                        modifier = Modifier.weight(1f),
+                        minHeight = 40.dp,
+                        insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        AppGlyph(teakIcons.Playlist, tint = LocalContentColor.current, size = 17.dp)
+                        Spacer(Modifier.width(5.dp))
+                        Text("收藏", fontSize = 14.sp, maxLines = 1)
+                    }
+                }
+                TeakSlotButton(
+                    onClick = onDelete,
+                    enabled = selectedCount > 0,
+                    modifier = if (showFavorite) Modifier.weight(1f) else Modifier.fillMaxWidth(),
+                    minHeight = 40.dp,
+                    insideMargin = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        color = colors.error,
+                        disabledColor = colors.error.copy(alpha = 0.35f),
+                        contentColor = colors.onError,
+                        disabledContentColor = colors.onError.copy(alpha = 0.6f),
+                    ),
+                ) {
+                    AppGlyph(teakIcons.Delete, tint = LocalContentColor.current, size = 17.dp)
+                    Spacer(Modifier.width(6.dp))
+                    Text("删除", fontSize = 14.sp, maxLines = 1)
+                }
             }
         }
     }

@@ -29,7 +29,7 @@ internal fun SettingsScreenRoute(activity: ComponentActivity) {
             { url -> openSettingsWebLink(activity, url) }, { activity.showToast(it) }),
         dependencies, AppGraph.api.isLoggedIn, AppGraph.settings.indexed,
         extensions = recommendationSettingsExtensions(dependencies.recommendation) { activity.showToast(it) } +
-            lxSourceSettingsExtensions(),
+            lxSourceSettingsExtensions() + aggregateSettingsExtensions(),
     )
 }
 
@@ -37,6 +37,15 @@ internal fun SettingsScreenRoute(activity: ComponentActivity) {
 private fun lxSourceSettingsExtensions(): Map<String, @Composable (com.aritxonly.bdfun.core.model.settings.Setting) -> Unit> =
     remember {
         mapOf("lx_source_enabled" to { entry -> com.aritxonly.bdfun.ui.LxSourceSwitchRow(entry) })
+    }
+
+@Composable
+private fun aggregateSettingsExtensions(): Map<String, @Composable (com.aritxonly.bdfun.core.model.settings.Setting) -> Unit> =
+    remember {
+        mapOf(
+            "aggregate_dedup_enabled" to { entry -> com.aritxonly.bdfun.ui.AggregateDedupSwitchRow(entry) },
+            "aggregate_platform_priority" to { entry -> com.aritxonly.bdfun.ui.AggregatePlatformPriorityRow(entry) },
+        )
     }
 
 private fun openSettingsDestination(context: ComponentActivity, destination: SettingsDestination) {

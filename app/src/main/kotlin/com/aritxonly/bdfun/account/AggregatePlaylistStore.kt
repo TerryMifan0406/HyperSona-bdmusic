@@ -9,6 +9,7 @@ import java.util.UUID
 data class AggregatePlaylistTrack(
     val provider: HyperSonaProvider,
     val track: HyperSonaTrack,
+    val addedAtMs: Long = 0L,
 ) {
     val key: String get() = "${provider.name}:${track.id}"
 }
@@ -40,7 +41,9 @@ sealed interface AggregateImportResult {
 
 /** 聚合歌单的本地持久化与 JSON 导入导出；格式版本化，便于后续扩展到在线同步。 */
 class AggregatePlaylistStore(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val settings = AggregatePlaylistSettings(appContext)
 
     @Synchronized
     fun playlists(): List<AggregatePlaylist> = parsePlaylists(prefs.getString(KEY_PLAYLISTS, "[]").orEmpty())
@@ -71,22 +74,38 @@ class AggregatePlaylistStore(context: Context) {
     ): AggregateAddResult? {
         val current = playlists()
         val target = current.firstOrNull { it.id == playlistId } ?: return null
-        val merged = target.tracks.toMutableList()
-        val existingKeys = merged.mapTo(mutableSetOf()) { it.key }
-        var added = 0
-        var skipped = 0
-        for (track in tracks) {
-            val candidate = AggregatePlaylistTrack(provider, track)
-            if (!existingKeys.add(candidate.key)) {
-                skipped++
-                continue
-            }
-            merged += candidate
-            added++
-        }
-        val updated = target.copy(tracks = merged, updatedAtMs = System.currentTimeMillis())
+        val now = System.currentTimeMillis()
+        val merge = mergeAggregateTracks(
+            existing = target.tracks,
+            provider = provider,
+            incoming = tracks,
+            deduplicate = settings.dedupEnabled,
+            priority = settings.platformPriority(),
+            nowMs = now,
+        )
+        val updated = target.copy(tracks = merge.tracks, updatedAtMs = now)
         savePlaylists(current.map { if (it.id == playlistId) updated else it })
-        return AggregateAddResult(updated, added, skipped)
+        return AggregateAddResult(updated, merge.added, merge.skipped)
+    }
+
+    /** Re-apply title+artist deduplication to every aggregate playlist. Returns removed track count. */
+    @Synchronized
+    fun deduplicateAll(): Int {
+        val priority = settings.platformPriority()
+        val current = playlists()
+        var removed = 0
+        val now = System.currentTimeMillis()
+        val next = current.map { playlist ->
+            val deduped = dedupeAggregateTracks(playlist.tracks, priority)
+            if (deduped.size == playlist.tracks.size) {
+                playlist
+            } else {
+                removed += playlist.tracks.size - deduped.size
+                playlist.copy(tracks = deduped, updatedAtMs = now)
+            }
+        }
+        if (removed > 0) savePlaylists(next)
+        return removed
     }
 
     @Synchronized
@@ -163,17 +182,24 @@ class AggregatePlaylistStore(context: Context) {
             }
             tracks += decoded
         }
+        val importedTracks = if (settings.dedupEnabled) {
+            val deduped = dedupeAggregateTracks(tracks, settings.platformPriority())
+            skipped += tracks.size - deduped.size
+            deduped
+        } else {
+            tracks
+        }
         val current = playlists()
         val now = System.currentTimeMillis()
         val playlist = AggregatePlaylist(
             id = "aggregate:${UUID.randomUUID()}",
             name = uniqueName(rawName, current),
-            tracks = tracks,
+            tracks = importedTracks,
             createdAtMs = now,
             updatedAtMs = now,
         )
         savePlaylists(current + playlist)
-        return AggregateImportResult.Success(playlist, tracks.size, skipped)
+        return AggregateImportResult.Success(playlist, importedTracks.size, skipped)
     }
 
     private fun uniqueName(base: String, existing: List<AggregatePlaylist>): String {
@@ -246,6 +272,7 @@ class AggregatePlaylistStore(context: Context) {
         put("qqCatalogType", track.qqCatalogType)
         put("artistId", track.artistId.orEmpty())
         put("isVip", track.isVip)
+        put("addedAtMs", addedAtMs)
     }
 
     private fun decodeTrack(row: JSONObject): AggregatePlaylistTrack? {
@@ -270,7 +297,11 @@ class AggregatePlaylistStore(context: Context) {
             artistId = row.optString("artistId").trim().takeIf(String::isNotBlank),
             isVip = row.optBoolean("isVip", false),
         )
-        return AggregatePlaylistTrack(provider, track)
+        return AggregatePlaylistTrack(
+            provider = provider,
+            track = track,
+            addedAtMs = row.optLong("addedAtMs", 0L),
+        )
     }
 
     private companion object {

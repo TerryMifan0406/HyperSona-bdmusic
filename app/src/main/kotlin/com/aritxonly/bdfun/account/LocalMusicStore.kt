@@ -33,6 +33,8 @@ data class LocalPlaylist(
     val name: String,
     val songIds: List<String> = emptyList(),
     val createdAtMs: Long = 0L,
+    /** Song id -> time added to this playlist, used by the added-time sort mode. */
+    val addedAtBySongId: Map<String, Long> = emptyMap(),
 )
 
 fun LocalSong.toHyperSonaTrack(): HyperSonaTrack = HyperSonaTrack(
@@ -75,7 +77,20 @@ class LocalMusicStore(context: Context) {
     fun addSongsToPlaylist(playlistId: String, songIds: List<String>): LocalPlaylist? {
         val current = playlists()
         val target = current.firstOrNull { it.id == playlistId } ?: return null
-        val merged = target.copy(songIds = (target.songIds + songIds).distinct())
+        val existing = target.songIds.toSet()
+        val addedAt = target.addedAtBySongId.toMutableMap()
+        val now = System.currentTimeMillis()
+        var offset = 0L
+        songIds.forEach { songId ->
+            if (songId !in existing && addedAt[songId] == null) {
+                addedAt[songId] = now + offset
+                offset++
+            }
+        }
+        val merged = target.copy(
+            songIds = (target.songIds + songIds).distinct(),
+            addedAtBySongId = addedAt,
+        )
         savePlaylists(current.map { if (it.id == playlistId) merged else it })
         return merged
     }
@@ -90,7 +105,10 @@ class LocalMusicStore(context: Context) {
         val current = playlists()
         val target = current.firstOrNull { it.id == playlistId } ?: return null
         val removed = songIds.toSet()
-        val updated = target.copy(songIds = target.songIds.filterNot { it in removed })
+        val updated = target.copy(
+            songIds = target.songIds.filterNot { it in removed },
+            addedAtBySongId = target.addedAtBySongId.filterKeys { it !in removed },
+        )
         savePlaylists(current.map { if (it.id == playlistId) updated else it })
         return updated
     }
@@ -325,6 +343,9 @@ class LocalMusicStore(context: Context) {
                 put("name", playlist.name)
                 put("createdAtMs", playlist.createdAtMs)
                 put("songIds", JSONArray().apply { playlist.songIds.forEach(::put) })
+                put("addedAt", JSONObject().apply {
+                    playlist.addedAtBySongId.forEach { (songId, addedAtMs) -> put(songId, addedAtMs) }
+                })
             })
         }
         prefs.edit().putString(KEY_PLAYLISTS, array.toString()).apply()
@@ -365,12 +386,20 @@ class LocalMusicStore(context: Context) {
                         idsArray.optString(songIndex).takeIf(String::isNotBlank)?.let(::add)
                     }
                 }
+                val addedObject = row.optJSONObject("addedAt") ?: JSONObject()
+                val addedAt = buildMap {
+                    addedObject.keys().forEach { songId ->
+                        val value = addedObject.optLong(songId, 0L)
+                        if (value > 0L) put(songId, value)
+                    }
+                }
                 add(
                     LocalPlaylist(
                         id = id,
                         name = row.optString("name").ifBlank { "未命名歌单" },
                         songIds = ids.distinct(),
                         createdAtMs = row.optLong("createdAtMs"),
+                        addedAtBySongId = addedAt,
                     )
                 )
             }
