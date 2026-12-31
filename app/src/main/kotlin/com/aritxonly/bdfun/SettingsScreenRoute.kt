@@ -29,7 +29,7 @@ internal fun SettingsScreenRoute(activity: ComponentActivity) {
             { url -> openSettingsWebLink(activity, url) }, { activity.showToast(it) }),
         dependencies, AppGraph.api.isLoggedIn, AppGraph.settings.indexed,
         extensions = recommendationSettingsExtensions(dependencies.recommendation) { activity.showToast(it) } +
-            lxSourceSettingsExtensions() + aggregateSettingsExtensions(),
+            lxSourceSettingsExtensions() + aggregateSettingsExtensions() + bluetoothPauseSettingsExtensions(),
     )
 }
 
@@ -45,6 +45,16 @@ private fun aggregateSettingsExtensions(): Map<String, @Composable (com.aritxonl
         mapOf(
             "aggregate_dedup_enabled" to { entry -> com.aritxonly.bdfun.ui.AggregateDedupSwitchRow(entry) },
             "aggregate_platform_priority" to { entry -> com.aritxonly.bdfun.ui.AggregatePlatformPriorityRow(entry) },
+        )
+    }
+
+@Composable
+private fun bluetoothPauseSettingsExtensions(): Map<String, @Composable (com.aritxonly.bdfun.core.model.settings.Setting) -> Unit> =
+    remember {
+        mapOf(
+            com.aritxonly.bdfun.account.BLUETOOTH_DISCONNECT_PAUSE_PREF_KEY to { entry ->
+                com.aritxonly.bdfun.ui.BluetoothDisconnectPauseSwitchRow(entry)
+            },
         )
     }
 

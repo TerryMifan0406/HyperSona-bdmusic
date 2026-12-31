@@ -378,6 +378,14 @@ window.SETTINGS_CATALOG = [
             "default": true
           },
           {
+            "pref_name": "bluetooth_disconnect_pause",
+            "type": "extension",
+            "title": "蓝牙设备断开自动暂停",
+            "subtitle": "蓝牙耳机或音箱断开连接时，自动暂停当前音乐播放",
+            "storage": "none",
+            "default": ""
+          },
+          {
             "pref_name": "lx_source_enabled",
             "type": "extension",
             "title": "自定义音源接入",

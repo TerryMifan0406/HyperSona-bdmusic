@@ -19,9 +19,10 @@ class BundledSettingsIndexTest {
             listOf("settings/appearance", "settings/about", "settings/lyrics", "settings/account"),
             index.categories.map { it.route },
         )
-        assertEquals(42, index.settings.size)
-        listOf("dark_mode", "design_style", "interface_style", "lyrics_settings", "music_quality_settings", "filter_vip_tracks", "vip_preview_skip", "lx_source_enabled", "lx_source_import", "logout")
+        assertEquals(43, index.settings.size)
+        listOf("dark_mode", "design_style", "interface_style", "lyrics_settings", "music_quality_settings", "filter_vip_tracks", "vip_preview_skip", "bluetooth_disconnect_pause", "lx_source_enabled", "lx_source_import", "logout")
             .forEach { assertTrue(it, it in index.settings) }
+        assertEquals("extension", index.settings.getValue("bluetooth_disconnect_pause").type)
         assertFalse(index.settings.getValue("design_style").cloudManaged)
         assertEquals(SettingValue.Flag(false), index.settings.getValue("filter_vip_tracks").default)
         assertEquals(SettingValue.Flag(true), index.settings.getValue("vip_preview_skip").default)

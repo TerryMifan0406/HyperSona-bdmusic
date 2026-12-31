@@ -2,6 +2,9 @@ package com.aritxonly.bdfun.account
 
 import android.content.Context
 import android.content.Intent
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -91,6 +94,7 @@ object MusicPlayback {
     @Volatile private var lastLyricInfoPayload = ""
     private var sleepTimerJob: Job? = null
     private var officialVipPreviewJob: Job? = null
+    private var bluetoothPauseCallback: AudioDeviceCallback? = null
     private val mutableState = MutableStateFlow(MusicPlaybackState())
     val state: StateFlow<MusicPlaybackState> = mutableState.asStateFlow()
 
@@ -108,7 +112,46 @@ object MusicPlayback {
                 mainHandler.post { handleCompletion() }
             }
         })
+        ensureBluetoothPauseMonitor(context.applicationContext)
         player = created
+    }
+
+    /**
+     * 蓝牙输出断开时自动暂停。监听挂在进程级播放单例上，不随通知服务销毁而失效；
+     * 只在真正有蓝牙输出被移除且已无其它蓝牙输出时触发，A2DP 切 SCO 不会误暂停。
+     */
+    @Synchronized
+    private fun ensureBluetoothPauseMonitor(context: Context) {
+        if (bluetoothPauseCallback != null) return
+        val audioManager = context.getSystemService(AudioManager::class.java) ?: return
+        val callback = object : AudioDeviceCallback() {
+            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+                handleAudioDevicesRemoved(context, audioManager, removedDevices)
+            }
+        }
+        runCatching {
+            audioManager.registerAudioDeviceCallback(callback, mainHandler)
+        }.onSuccess {
+            bluetoothPauseCallback = callback
+        }
+    }
+
+    private fun handleAudioDevicesRemoved(
+        context: Context,
+        audioManager: AudioManager,
+        removedDevices: Array<out AudioDeviceInfo>,
+    ) {
+        val removedBluetoothOutput = removedDevices.any { isBluetoothAudioOutputType(it.type) }
+        if (!removedBluetoothOutput) return
+        val shouldPause = shouldPauseMusicOnBluetoothDisconnect(
+            enabled = BluetoothPlaybackPauseSetting.isEnabled(context),
+            playing = mutableState.value.playing,
+            removedBluetoothOutput = true,
+            bluetoothOutputRemaining = hasConnectedBluetoothOutput(audioManager),
+        )
+        if (!shouldPause) return
+        Log.d(TAG, "bluetooth audio output disconnected, pausing playback")
+        pause()
     }
 
     @Volatile private lateinit var appContext: Context
